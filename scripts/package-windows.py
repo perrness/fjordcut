@@ -1,5 +1,5 @@
 """Package only the explicitly selected binaries, resources, sources and notices."""
-import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -11,6 +11,7 @@ import tempfile
 import zipfile
 
 import notices
+from windows_signing import sha256
 
 TRIPLE = "x86_64-pc-windows-gnullvm"
 DLLS = set("""
@@ -29,14 +30,6 @@ def check_binary(path):
     for name in imports:
         if not name.lower().startswith("api-ms-win-") and name.lower().removesuffix(".dll") not in DLLS:
             raise ValueError(f"Unexpected import in {path.name}: {name}")
-
-
-def sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as src:
-        for block in iter(lambda: src.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def copy(path, dest):
@@ -140,12 +133,20 @@ def package(target, codecs, base, work):
     for filename in ("LICENSE", "THIRD_PARTY.md"):
         copy(Path(filename), app / filename)
     copy(Path("docs/Windows-Readme.txt"), app / "README.txt")
+    # The updater may replace these exact files. Preserve unrelated files
+    # in the portable folder and refuse to overwrite locally modified ones.
+    inventory = {f.relative_to(app).as_posix(): sha256(f)
+                 for f in sorted(app.rglob("*")) if f.is_file()}
+    (app / "Fjordcut.files.json").write_text(json.dumps(inventory, sort_keys=True),
+                                             encoding="utf-8")
     zip_path = work / f"{prefix}-x64.zip"
     tar_path = work / f"{prefix}-codec-sources.tar"
     codec_sources(codecs, work / tar_path.stem, licenses, tar_path)
     pack_zip(app, zip_path)
     sums = work / f"{prefix}-SHA256SUMS.txt"
     sums.write_text("".join(f"{sha256(path)}  {path.name}\n" for path in (zip_path, tar_path)))
+    # A new ZIP invalidates any prior record, even at the same version.
+    (base / zip_path.with_suffix(".json").name).unlink(missing_ok=True)
     for path in (zip_path, tar_path, sums):
         os.replace(path, base / path.name)
     print((base / sums.name).read_text(), end="")

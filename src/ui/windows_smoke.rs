@@ -8,6 +8,7 @@ pub(super) struct Test {
     step: u8,
     opened: Option<Instant>,
     capture: Option<&'static str>,
+    update_case: Option<String>,
 }
 
 impl Test {
@@ -18,6 +19,8 @@ impl Test {
             step: 0,
             opened: None,
             capture: None,
+            update_case: std::env::var_os("FJORDCUT_SMOKE_DIR")
+                .and_then(|dir| fs::read_to_string(Path::new(&dir).join("update-case")).ok()),
         }
     }
 }
@@ -28,6 +31,10 @@ impl Editor {
             return;
         };
         ctx.request_repaint_after(Duration::from_millis(30));
+        if let Some(case) = self.test.update_case.clone() {
+            self.test_windows_update(ctx, &dir, case.trim());
+            return;
+        }
         if self.test.start.elapsed() > Duration::from_secs(60) {
             fs::write(
                 dir.join("timeout"),
@@ -118,5 +125,63 @@ impl Editor {
         };
         self.test.capture = Some(name);
         ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+    }
+
+    fn test_windows_update(&mut self, ctx: &Context, dir: &Path, case: &str) {
+        use updates::Install;
+        assert!(
+            self.test.start.elapsed() < Duration::from_secs(220),
+            "Update timed out at {} in {:?}",
+            self.test.step,
+            self.updates.install
+        );
+        let finish = |message: &str| {
+            fs::write(dir.join("done"), message).unwrap();
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        };
+        match self.test.step {
+            0 => {
+                assert!(self.store.is_some() && !self.prefs.automatic_updates);
+                self.show_dialog(Dialog::Updates);
+                self.updates.start(&self.workers);
+                self.test.step = 1;
+            }
+            1 if !self.updates.checking => {
+                assert!(self.updates.available.is_some());
+                self.updates.download();
+                self.test.step = 2;
+            }
+            2 => match self.updates.install {
+                Install::Rejected if matches!(case, "bad-signature" | "bad-zip") => finish(case),
+                Install::Downloading(_) if case == "cancel" => {
+                    self.updates.cancel();
+                    self.test.step = 3;
+                }
+                Install::Ready => {
+                    assert!(matches!(case, "restart" | "quit"));
+                    self.importing = true;
+                    assert!(self.restart_for_update().is_err());
+                    self.importing = false;
+                    self.head = 1234;
+                    self.p
+                        .set_marker(self.head, "Lagret før oppdatering")
+                        .unwrap();
+                    self.dirty = true;
+                    if case == "restart" {
+                        self.restart_for_update().unwrap();
+                        assert!(!self.dirty);
+                        fs::write(dir.join("done"), case).unwrap();
+                    } else {
+                        self.save().unwrap();
+                        finish(case);
+                    }
+                    self.test.step = 4;
+                }
+                Install::Connecting | Install::Downloading(_) | Install::Preparing => (),
+                _ => panic!("Unexpected update status {:?}", self.updates.install),
+            },
+            3 if self.updates.install == Install::Idle => finish("cancel"),
+            _ => (),
+        }
     }
 }

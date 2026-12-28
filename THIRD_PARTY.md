@@ -8,7 +8,7 @@ Fjordcut starts a separate, replaceable FFmpeg executable with ordinary command-
 
 Both packages include [FFmpeg 9.1](https://ffmpeg.org/), copyright 2000–2026 the FFmpeg developers. This build enables GPL components, including x264 and x265, and is distributed under the GNU General Public License version 2. See FFmpeg.txt (in Licenses on Windows) for the configuration and upstream notice and Licenses/FFmpeg-GPL-2.txt for the full license. No nonfree components are enabled. The executable was built from unmodified source archives.
 
-The complete corresponding source is a separate download named **Fjordcut-0.1.5-codec-sources.tar** for macOS or **Fjordcut-0.1.5-Windows-codec-sources.tar** for Windows next to the app in the [same GitHub release](https://github.com/perrness/fjordcut/releases/tag/v0.1.5). Each archive contains the upstream sources, licenses and the build script. The Windows build also includes FFprobe and zlib. Keep this source available alongside the executable if you redistribute it. Changes to GPL-covered components require corresponding changes to the source you provide.
+The complete corresponding source is a separate download named **Fjordcut-0.1.6-codec-sources.tar** for macOS or **Fjordcut-0.1.6-Windows-codec-sources.tar** for Windows next to the app in the [same GitHub release](https://github.com/perrness/fjordcut/releases/tag/v0.1.6). Each archive contains the upstream sources, licenses and the build script. The Windows build also includes FFprobe and zlib. Keep this source available alongside the executable if you redistribute it. Changes to GPL-covered components require corresponding changes to the source you provide.
 
 The executable includes the following libraries. The license texts and patent notices are in Licenses.
 
@@ -36,6 +36,8 @@ Two models are installed in Contents/Resources/Speech on Mac and Resources/Speec
 
 The Mac app includes [Sparkle 2.11.1](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.1). See Licenses/Sparkle.txt for its copyright notices and license terms, including those of its dependencies.
 
+Windows uses the system curl client and the Rust libraries ed25519-dalek, sha2 and zip to download, verify and unpack updates. See Licenses/Crates.txt for their versions and licenses.
+
 ## Rust and artwork
 
-The app bundle includes Licenses/Crates.txt with the dependency list, notices and font licenses, and Licenses/Rust-library.html with the Rust standard library notices. On Windows, [Noto Sans CJK](https://github.com/notofonts/noto-cjk/tree/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans) provides fallback glyphs in the editor and exported subtitles. See Licenses/NotoSansCJK-LICENSE.txt for the SIL Open Font License 1.1. The icon font is from [Phosphor](https://phosphoricons.com/). The sample uses synthetic images, music and ambience described in [assets/README.md](https://github.com/perrness/fjordcut/blob/v0.1.5/assets/README.md). No camera manufacturer's LUT or hosted agent is included.
+The app bundle includes Licenses/Crates.txt with the dependency list, notices and font licenses, and Licenses/Rust-library.html with the Rust standard library notices. On Windows, [Noto Sans CJK](https://github.com/notofonts/noto-cjk/tree/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans) provides fallback glyphs in the editor and exported subtitles. See Licenses/NotoSansCJK-LICENSE.txt for the SIL Open Font License 1.1. The icon font is from [Phosphor](https://phosphoricons.com/). The sample uses synthetic images, music and ambience described in [assets/README.md](https://github.com/perrness/fjordcut/blob/v0.1.6/assets/README.md). No camera manufacturer's LUT or hosted agent is included.

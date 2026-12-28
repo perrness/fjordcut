@@ -2,6 +2,7 @@
 # Cross-build the portable Windows x64 distribution from an Apple Silicon Mac.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+[[ $# -eq 0 || ( $# -eq 1 && "$1" == --sign ) ]] || { echo "Usage: $0 [--sign]" >&2; exit 2; }
 target="${CARGO_TARGET_DIR:-target}"
 codecs="${FJORDCUT_WINDOWS_CODECS:-$PWD/target/distribute-windows}"
 export FJORDCUT_WINDOWS_CODECS="$codecs"
@@ -27,3 +28,7 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C target-feature=+crt-
 cargo build --release --locked --target "$triple"
 export WINEDEBUG=-all
 python3 scripts/package-windows.py "$target" "$codecs"
+if [[ "${1:-}" == --sign ]]; then
+    sparkle="$(scripts/setup-sparkle.sh)"
+    python3 scripts/windows_signing.py "$sparkle"
+fi

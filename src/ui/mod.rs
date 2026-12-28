@@ -20,7 +20,6 @@ mod style;
 mod subtitles;
 mod timeline;
 mod transport;
-#[cfg_attr(windows, path = "windows_updates.rs")]
 mod updates;
 mod workers;
 mod workspace;
@@ -68,17 +67,30 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
         centered: true,
         ..Default::default()
     };
+    #[cfg(windows)]
+    let (exit, install) = std::sync::mpsc::channel();
     eframe::run_native(
         "Fjordcut",
         options,
-        Box::new(move |cc| Ok(Box::new(Editor::new(cc, path)?))),
+        Box::new(move |cc| {
+            let editor = Editor::new(cc, path)?;
+            #[cfg(windows)]
+            let editor = editor.with_update_exit(exit);
+            Ok(Box::new(editor))
+        }),
     )
     .map_err(|e| {
         anyhow::anyhow!(crate::language::translated!(
             "Kunne ikke åpne Fjordcut: {e}",
             "Could not open Fjordcut: {e}"
         ))
-    })
+    })?;
+    // Release the viewer, project and worker handles before replacing files.
+    #[cfg(windows)]
+    if let Ok(request) = install.try_recv() {
+        request.apply()?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1226,7 +1238,6 @@ impl Editor {
         }
         self.watch();
         self.handle_workers();
-        #[cfg(not(windows))]
         self.updates.poll(ctx);
         if self.prefs.automatic_updates && self.updates.due() {
             self.updates.start(&self.workers);
@@ -1268,6 +1279,11 @@ impl Editor {
 }
 
 impl eframe::App for Editor {
+    #[cfg(windows)]
+    fn on_exit(&mut self) {
+        self.finish_update_on_exit();
+    }
+
     fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
         self.menu_input(input);
         #[cfg(all(feature = "ui-test", not(windows)))]
@@ -1275,6 +1291,11 @@ impl eframe::App for Editor {
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        if self.updates.install == updates::Install::Installing {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
         self.update_project(ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(style::BG))

@@ -1,25 +1,38 @@
 //! GitHub Releases for the desktop app. The CLI and MCP never check for updates.
-use super::{Dialog, Editor, Workers, chrome::btn, state_folder, style::*};
+#[cfg(not(windows))]
+use super::state_folder;
+use super::{Dialog, Editor, Workers, chrome::btn, style::*};
+#[cfg(windows)]
+#[path = "windows_updates.rs"]
+mod windows;
 use crate::language::{tr, translated};
 use anyhow::{Result, ensure};
-use eframe::egui::{Context, ProgressBar, RichText, Ui};
+#[cfg(not(windows))]
+use eframe::egui::Context;
+use eframe::egui::{ProgressBar, RichText, Ui};
 use egui_phosphor::regular as i;
+#[cfg(not(windows))]
 use semver::Version;
 use serde::Deserialize;
+use std::time::{Duration, Instant};
+#[cfg(not(windows))]
 use std::{
     ffi::{CString, c_char},
     fs,
     path::{Path, PathBuf},
     process::Command,
-    time::{Duration, Instant},
 };
+#[cfg(windows)]
+pub(super) use windows::check;
 
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
+#[cfg(not(windows))]
 const RESTART: &str = "update-restart.json";
 
 // Only an explicit restart should reopen a project. A normal quit after
 // downloading an update must still lead back to the welcome screen.
+#[cfg(not(windows))]
 fn remember_project(dir: &Path, version: &str, path: &Path) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer(&mut file, &(version, path))?;
@@ -27,6 +40,7 @@ fn remember_project(dir: &Path, version: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 pub(super) fn take_restart_project(dir: &Path, recent: &[PathBuf]) -> Option<PathBuf> {
     let file = dir.join(RESTART);
     let modified = fs::metadata(&file).ok()?.modified().ok()?;
@@ -40,6 +54,7 @@ pub(super) fn take_restart_project(dir: &Path, recent: &[PathBuf]) -> Option<Pat
     .then_some(path)
 }
 
+#[cfg(not(windows))]
 unsafe extern "C" {
     fn fc_update_begin(version: *const c_char, url: *const c_char) -> bool;
     fn fc_update_event() -> *mut c_char;
@@ -47,7 +62,7 @@ unsafe extern "C" {
     fn fc_update_install() -> bool;
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Update {
     version: String,
     pub(super) url: String,
@@ -55,6 +70,7 @@ pub(super) struct Update {
     bytes: u64,
 }
 
+#[cfg(not(windows))]
 fn newer_release(data: &[u8], installed: &str) -> Result<Option<Update>> {
     #[derive(Deserialize)]
     struct Release {
@@ -101,6 +117,7 @@ fn newer_release(data: &[u8], installed: &str) -> Result<Option<Update>> {
     }))
 }
 
+#[cfg(not(windows))]
 pub(super) fn check() -> Result<Option<Update>> {
     #[cfg(feature = "ui-test")]
     if let Some(dir) = std::env::var_os("FJORDCUT_SMOKE_DIR") {
@@ -166,6 +183,8 @@ pub(super) struct Updates {
     pub(super) checking: bool,
     failed: bool,
     pub(super) install: Install,
+    #[cfg(windows)]
+    backend: windows::Backend,
 }
 
 impl Updates {
@@ -191,6 +210,7 @@ impl Updates {
         self.available = result.ok().flatten();
     }
 
+    #[cfg(not(windows))]
     fn download(&mut self) {
         let Some(update) = &self.available else {
             return;
@@ -208,12 +228,14 @@ impl Updates {
         };
     }
 
+    #[cfg(not(windows))]
     pub(super) fn cancel(&mut self) {
         if unsafe { fc_update_cancel() } {
             self.install = Install::Idle;
         }
     }
 
+    #[cfg(not(windows))]
     pub(super) fn poll(&mut self, ctx: &Context) {
         if !self.install.active() {
             return;
@@ -405,6 +427,12 @@ impl Editor {
                 }
             }
             Install::Unavailable => {
+                #[cfg(windows)]
+                ui.label(tr(
+                    "Appmappen er skrivebeskyttet, ufullstendig eller endret. Kopier lenken til nettleseren og pakk ut ZIP-filen i en ny mappe du kan skrive til.",
+                    "The app folder is read-only, incomplete or modified. Copy the link into your browser and extract the ZIP to a new writable folder.",
+                ));
+                #[cfg(not(windows))]
                 ui.label(tr(
                     "Kan ikke oppdatere denne kopien direkte. Kopier lenken og lim den inn i nettleseren.",
                     "This copy cannot update itself. Copy the link and paste it into your browser.",
@@ -465,14 +493,19 @@ impl Editor {
             tr("Prosjektet er ikke lagret", "Project not saved")
         );
         self.remember_position(true);
-        if let (Some(store), Some(update)) = (&self.store, &self.updates.available) {
-            remember_project(&state_folder(), &update.version, &store.path)?;
-        }
-        if unsafe { fc_update_install() } {
-            self.updates.install = Install::Installing;
-        } else {
-            let _ = fs::remove_file(state_folder().join(RESTART));
-            self.updates.install = Install::Rejected;
+        #[cfg(windows)]
+        self.close_for_update()?;
+        #[cfg(not(windows))]
+        {
+            if let (Some(store), Some(update)) = (&self.store, &self.updates.available) {
+                remember_project(&state_folder(), &update.version, &store.path)?;
+            }
+            if unsafe { fc_update_install() } {
+                self.updates.install = Install::Installing;
+            } else {
+                let _ = fs::remove_file(state_folder().join(RESTART));
+                self.updates.install = Install::Rejected;
+            }
         }
         Ok(())
     }
@@ -481,9 +514,11 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(windows))]
     use serde_json::{Value, json};
 
     #[test]
+    #[cfg(not(windows))]
     fn resumes_a_recent_project_once_on_the_requested_version_only() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let dir = dir.path();
@@ -517,6 +552,7 @@ mod tests {
         assert!(updates.due());
     }
 
+    #[cfg(not(windows))]
     fn release() -> Value {
         json!({
             "tag_name": "v0.1.10", "draft": false, "prerelease": false,
@@ -530,6 +566,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
     fn offers_only_the_newer_mac_zip() {
         let data = serde_json::to_vec(&release()).unwrap();
         let update = newer_release(&data, "0.1.9").unwrap().unwrap();
@@ -563,6 +600,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
     fn rejects_unpublished_incomplete_or_malformed_updates() {
         for (key, value) in [
             ("/draft", json!(true)),

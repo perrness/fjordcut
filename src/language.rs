@@ -49,24 +49,23 @@ pub(crate) use hint;
 #[cfg(windows)]
 pub(crate) fn windows_hint(text: &'static str) -> String {
     let mut text = text.to_owned();
-    // Only the Mac app installs updates via Sparkle. Replace the update
-    // instructions in the two bundled manuals before translating labels.
-    for (heading, next, instructions) in [
+    // Keep the shared in-app update steps and adapt just the first install.
+    for (first, next, instructions) in [
         (
-            "### Update Fjordcut",
+            "macOS may ask for permission to replace the app.",
             "Fjordcut checks GitHub",
-            "Click Update available to download the Windows ZIP from GitHub. Quit Fjordcut, extract the entire ZIP into a new folder and open Fjordcut.exe. Projects are stored separately.",
+            "If you have 0.1.5, quit Fjordcut and extract 0.1.6 into a fresh writable folder once. Open Fjordcut.exe and keep all the files together.",
         ),
         (
-            "### Oppdater Fjordcut",
+            "macOS kan be om tillatelse til å erstatte appen.",
             "Fjordcut ser etter oppdateringer",
-            "Klikk på Oppdatering tilgjengelig for å laste ned Windows-filen fra GitHub. Avslutt Fjordcut, pakk ut hele ZIP-filen i en ny mappe og åpne Fjordcut.exe. Prosjektene dine ligger separat.",
+            "Har du 0.1.5, må du avslutte Fjordcut og pakke ut 0.1.6 én gang i en ny mappe du kan skrive til. Åpne Fjordcut.exe og behold alle filene i mappen.",
         ),
     ] {
-        if let Some(first) = text.find(heading).map(|i| i + heading.len())
-            && let Some(last) = text[first..].find(next)
+        if let Some(start) = text.find(first)
+            && let Some(end) = text[start..].find(next)
         {
-            text.replace_range(first..first + last, &format!("\n\n{instructions}\n\n"));
+            text.replace_range(start..start + end, &format!("\n\n{instructions}\n\n"));
         }
     }
     text.replace(

@@ -213,6 +213,41 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn windows_manuals_explain_in_app_updates() {
+        for (manual, phrases) in [
+            (
+                NO,
+                [
+                    "kontrollerer signaturen",
+                    "avbryte nedlastingen",
+                    "Installer og start på nytt",
+                    "installeres når du avslutter",
+                ],
+            ),
+            (
+                EN,
+                [
+                    "checks its signature",
+                    "cancel the download",
+                    "Install and restart",
+                    "install when you quit",
+                ],
+            ),
+        ] {
+            let text = crate::language::windows_hint(manual);
+            assert!(text.contains("0.1.5") && text.contains("Fjordcut.exe"));
+            assert!(!text.contains("0.1.4"));
+            for phrase in phrases {
+                assert!(
+                    text.contains(phrase),
+                    "Missing update instructions: {phrase}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn both_manuals_have_all_chapters_and_shortcuts() {
         let mut rows = vec![];

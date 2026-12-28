@@ -83,6 +83,20 @@ fn windows_resources() {
     assert_eq!(icon.len(), 70);
     icon.extend(data);
     fs::write(dir.join("fjordcut.ico"), icon).unwrap();
+    println!("cargo:rerun-if-changed=assets/Info.plist");
+    let plist = fs::read_to_string("assets/Info.plist").unwrap();
+    let key = plist
+        .split_once("<key>SUPublicEDKey</key>")
+        .unwrap()
+        .1
+        .trim_start()
+        .strip_prefix("<string>")
+        .unwrap()
+        .split_once("</string>")
+        .unwrap()
+        .0;
+    assert_eq!(key.len(), 44);
+    println!("cargo:rustc-env=FJORDCUT_UPDATE_KEY={key}");
     let version = env::var("CARGO_PKG_VERSION").unwrap();
     let number = version.split('-').next().unwrap().replace('.', ",");
     fs::write(

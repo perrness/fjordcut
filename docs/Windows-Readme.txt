@@ -11,9 +11,12 @@ Undertekster finnes under Meny > Tidslinje > Lag undertekster.
 Modellene følger med. Talegjenkjenningen kjører lokalt på prosessoren.
 
 Ta vare på både .fjord-filen, originalmediene og mappen med prosjekthistorikken.
-Når du oppdaterer, avslutt Fjordcut og pakk ut den nye versjonen i en egen mappe.
+Fra 0.1.6 kan du velge Oppdatering tilgjengelig i Fjordcut. Når filen er kontrollert,
+velger du Installer og start på nytt. Prosjektet lagres og åpnes igjen automatisk.
+Du kan også fortsette å redigere og installere når du avslutter programmet.
+Behold Fjordcut.files.json og alle undermappene. Installer i en mappe du kan skrive til.
 
-Programmet er ikke digitalt signert. Windows kan vise en melding om ukjent utgiver.
+Oppdateringene signeres av Fjordcut. Programmet mangler Windows-sertifikat. Windows kan vise en melding om ukjent utgiver.
 Last ned fra https://github.com/perrness/fjordcut/releases og behold sikkerhetsinnstillingene.
 
 English
@@ -27,9 +30,11 @@ Use Menu > Timeline > Generate Subtitles for local speech recognition.
 Both models are included. Transcription runs on the CPU.
 
 Keep your .fjord file, original media and project history folder together.
-To update, quit Fjordcut and extract the new version into a separate folder.
+From 0.1.6, choose Update available, then Install and restart. The editor saves
+and reopens your project. You can also keep working and install on quit.
+Keep Fjordcut.files.json and all subfolders in a writable local app folder.
 
-This build is unsigned. Windows may show an unknown publisher warning.
+Updates are signed by Fjordcut. The app has no Windows signing certificate. Windows may show an unknown publisher warning.
 Use https://github.com/perrness/fjordcut/releases and keep security protections enabled.
 
 See LICENSE, THIRD_PARTY.md and Licenses for licensing information.

@@ -1007,7 +1007,6 @@ impl Editor {
     pub(super) fn modal(&mut self, ctx: &Context) {
         let dialog = self.dialog.unwrap();
         let can_close = dialog != Dialog::Conflict;
-        #[cfg(not(windows))]
         let can_close = can_close && self.updates.install != super::updates::Install::Installing;
         let title = match dialog {
             Dialog::Export => tr("Eksporter film", "Export movie"),
