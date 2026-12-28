@@ -250,7 +250,7 @@ static NSArray *Active(NSArray *overlays,CMTimeRange interval) {
 // AVFoundation needs the exact source IDs for each interval. Split only
 // the decoding instructions at layer boundaries, keeping the full clip
 // range for fades and the original index for live regrading.
-static NSArray *Instructions(NSArray *base, NSArray *overlays, CMTime period) {
+static NSArray *Instructions(NSArray *base, NSArray *overlays, CMTime period, CMTime assetDuration) {
     NSMutableArray *output=[NSMutableArray array];
     for (FCInstruction *main in base) {
         int64_t at=Millis(main.timeRange.start);
@@ -287,6 +287,13 @@ static NSArray *Instructions(NSArray *base, NSArray *overlays, CMTime period) {
             at=bound.longLongValue;
         }
     }
+    // Millisecond audio can outlast the exact picture end by a fraction
+    // of a frame. AVPlayer checks coverage of the whole asset even with
+    // forwardPlaybackEndTime set, and silently skips video if there's a gap.
+    // Extend only the final instruction, leaving fades and movie length intact.
+    FCInstruction *last=output.lastObject;
+    if (last && CMTimeCompare(CMTimeRangeGetEnd(last.timeRange),assetDuration)<0)
+        last.timeRange=CMTimeRangeFromTimeToTime(last.timeRange.start,assetDuration);
     return output;
 }
 
@@ -411,7 +418,7 @@ static FCScene *Build(NSDictionary *plan, NSArray *tables, NSError **error) {
     scene.asset = composition;
     AVMutableVideoComposition *vc = [AVMutableVideoComposition videoComposition];
     vc.customVideoCompositorClass = FCCompositor.class;
-    vc.instructions = Instructions(instructions,overlays,period);
+    vc.instructions = Instructions(instructions,overlays,period,composition.duration);
     vc.renderSize = scene.size;
     vc.frameDuration = period;
     vc.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2;

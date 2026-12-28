@@ -37,6 +37,32 @@ def check_bridge(exe, root, folder, client, env):
     print("Pass: MCP grade and rename, desktop undo, desktop split visible over MCP, language saved.",flush=True)
 
 
+def check_rounded_preview(exe, root, folder, client, env):
+    project = str((folder/"preview.fjord").relative_to(root))
+    client.call("create_project", project=project, fps_milli=29970)
+    client.call("import_media", project=project, revision=1, paths=["sky.mov", "music.wav"])
+    # 59 pictures end at 1968.633... ms. Music runs to the rounded edit end.
+    edit = client.call("edit_timeline", project=project, revision=2, edits=[
+        dict(op="append", media=1, out_ms=1969),
+        dict(op="add_sound", media=2, at_ms=0, volume=0.05),
+        dict(op="add_sound", media=2, at_ms=300, volume=0.05),
+        dict(op="add_overlay", text="Sky", at_ms=0, duration_ms=1969)])
+    assert edit["duration_ms"] == 1969
+    # A still alone succeeds even when AVPlayer silently drops all video.
+    client.call("preview_timeline", project=project, times_ms=[500])
+    state = folder/"preview-state"
+    state.mkdir()
+    config = dict(env, FJORDCUT_SMOKE_MODE="scopes", FJORDCUT_SMOKE_DIR=str(state), FJORDCUT_STATE_DIR=str(state))
+    subprocess.run([exe, root/project], env=config, check=True, timeout=40)
+    assert (state/"editor.png").is_file(), "Missing editor screenshot with video scopes"
+    # Covering the audio tail must not add another frame to the movie.
+    job = client.call("export_video", project=project, revision=edit["revision"], resolution="sd",
+                      output=str((folder/"preview.mp4").relative_to(root)), codec="h264")
+    status = wait(client, job["job_id"])
+    assert status["status"] == "complete" and status["file"]["frames"] == 59, status
+    print("Pass: native playback, paused scopes and 59 frames with music through a rounded 29.97 fps cut.", flush=True)
+
+
 def check_feedback(exe, root, folder, client, env):
     from feedback import background
     project=str((folder/"review.fjord").relative_to(root))
@@ -357,6 +383,8 @@ def run(exe, root, command, count):
             check_feedback(exe,root,folder,c,env)
         if command in ("controls","all"):
             check_controls(exe,root,folder,c,env)
+        if command in ("preview","all"):
+            check_rounded_preview(exe,root,folder,c,env)
         if command in ("frames","all"):
             movie=folder/"steps.mp4"
             project=movie.with_suffix(".fjord")
