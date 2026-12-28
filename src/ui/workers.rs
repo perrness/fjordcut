@@ -324,6 +324,13 @@ impl Workers {
         });
     }
 
+    #[cfg(feature = "ui-test")]
+    pub(super) fn finish_test_import(&self, item: Media) {
+        self.sender
+            .send(Response::Imported(vec![item], Vec::new()))
+            .unwrap();
+    }
+
     pub fn import(&self, paths: Vec<PathBuf>) {
         let send = self.sender.clone();
         let repaint = self.ctx.clone();

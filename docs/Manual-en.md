@@ -130,7 +130,11 @@ Save the settings as a project preset. ⌘C followed by ⌥⌘V also copies the 
 
 ## Agent feedback
 
-Click MCP and choose a folder containing both the project and its media. Follow the setup for your own Codex or Claude Code client. Your client may send requested content to its model provider.
+Click MCP and choose a dedicated folder containing your project and media. Click Connect next to Codex or Claude Code. Open that same folder in a new local session and approve it and the server if prompted.
+
+Configured means the settings are saved in the folder. Active session means the client started the server. Disconnect removes Fjordcut from future sessions. Close running sessions separately. The setup files contain local paths. Check them before sharing a folder.
+
+Use a client you trust. It can send text, file names, frames and audio clips to the model provider. Its account terms and usage limits apply.
 
 ### Request a rough cut
 
@@ -144,9 +148,27 @@ Your agent can inspect local samples, choose chapters and build an editable movi
 
 Right-click a spot in the viewer and write “let this play a little longer”. Use R for a frame or an entire clip. Set I and O before R to comment on a range. ⌘Enter saves the request to the project. Select a layer before pointing to comment on it.
 
-An active agent can use get_feedback to read your request and reply in the same edit as the change. Each wait lasts up to 45 seconds. If the agent has stopped, your request stays in the inbox for its next session.
+### Listen while you watch
 
-Open threads with ⇧R. A point follows the same source frame as the clip moves. Removing the frame detaches the thread. ⇧⌘C copies the filename and time if you want to send a reference manually.
+After connecting, click Copy listening prompt in MCP or under ⇧R. Paste it once into Claude Code or Codex in the same project folder. The prompt asks your agent to pick up open requests as well as new ones. Fjordcut sends typed comments and needs no microphone access.
+
+MCP listening means your agent is waiting for a comment on this film. Right-click the picture, type “a bit more color here” and press ⌘Enter. Keep watching. Use ⇧R to see the change described in the thread or follow up with “a little less”.
+
+The indicator can disappear while your agent works or waits for permission. If it stays off, check the client. Your comments are saved even if the session stops. Stop the request in your client before switching to a group review. Closing the panel leaves the session running.
+
+### Process comments together
+
+Save comments while watching. The speech bubble counts open threads. Press ⇧R, choose Codex or Claude Code and click Process comments. Your signed-in local client starts for this round. It needs no listening session or separate server. The button shows how many open threads it will process.
+
+The client receives text, timing and settings for the marked items. Include a contact sheet to share small stills with pins for this round. The button handles trims, color, framing, levels, fades, titles and overlays. A pin identifies the subject. Grading affects entire shots. In a range, ask for “a little more color” to raise saturation from each shot’s own level or “set saturation to 1.2” for a shared value. Ask your connected MCP client for more complex changes.
+
+To lower music under a video, select the music track before commenting. At a cut within one recording, a shot needs room to extend without repeating footage. Sound and layers can extend only as far as the end of the main track.
+
+Wait until the round finishes before editing. Replies and changes are saved together. Choose Undo review or press ⌘Z in the thread list. Press ⇧⌘Z to redo the review. If you cancel, the client fails or the project changes, no partial result is saved. Reopening an answered thread shows the previous reply. Write a new message to include it in the next round.
+
+If two comments ask for the same adjustment, Fjordcut applies it once per item. If the client proposes different values for one setting on the same clip, combine your requests in a single thread, mark the other one Done and try again.
+
+A point follows the same source frame as the clip moves. Removing the frame detaches the thread. ⇧⌘C copies the filename and time if you want to send a reference manually.
 
 ## Project files
 
@@ -251,5 +273,5 @@ Light, normal and sharp preview settings only affect the player. Watch your expo
 | --- | --- |
 | R / ⇧R | Leave feedback or show threads |
 | Right-click | Pin a comment in the viewer |
-| ⌘Enter | Send the comment to the project’s MCP inbox |
+| ⌘Enter | Send or save a comment |
 | ⇧⌘C | Copy clip reference and time |

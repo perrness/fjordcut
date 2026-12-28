@@ -3,7 +3,6 @@ use crate::language::tr;
 use crate::model::{self, Aspect, Codec, FPS, Quality, Resolution};
 use eframe::egui::*;
 use egui_phosphor::regular as i;
-use std::path::Path;
 use std::time::Duration;
 
 fn drag_window(ui: &Ui, r: Rect) {
@@ -358,6 +357,7 @@ impl Editor {
             .on_hover_text(tr("Til startskjermen", "Home"));
         if home.clicked() {
             self.perform(|s| {
+                s.check_project_switch()?;
                 anyhow::ensure!(
                     !s.importing && !s.render.as_ref().is_some_and(Job::running),
                     tr(
@@ -369,6 +369,7 @@ impl Editor {
                 s.pause();
                 s.remember_position(true);
                 s.store = None;
+                s.saved_project = None;
                 s.player.load(None, 0, false);
                 s.shown = false;
                 s.ctx
@@ -507,13 +508,30 @@ impl Editor {
         ) {
             self.open_guide(true);
         }
-        if action(
+        let listening = self.listening();
+        if action_with_id(
             ui,
+            "connect_mcp",
             at(end - 232., 12., 90., 33.),
-            i::PLUGS,
-            "MCP",
-            Btn::Soft,
+            if listening { "" } else { i::PLUGS },
+            if listening {
+                tr("MCP lytter", "MCP listening")
+            } else {
+                "MCP"
+            },
+            if listening { Btn::Active } else { Btn::Soft },
         )
+        .on_hover_text(if listening {
+            tr(
+                "En agent venter. Høyreklikk i bildet og skriv en kommentar.",
+                "An agent is waiting. Right-click the viewer to leave a comment.",
+            )
+        } else {
+            tr(
+                "Koble til en agent eller kopier en lytteprompt.",
+                "Connect an agent or copy a listening prompt.",
+            )
+        })
         .clicked()
         {
             self.show_dialog(Dialog::Connect);
@@ -597,6 +615,7 @@ impl Editor {
             31.,
             30.,
         );
+        let pending = self.open_requests();
         let answers = self
             .p
             .feedback
@@ -610,12 +629,28 @@ impl Editor {
                 "Tilbakemelding til agenten  R  ·  Samtaler  ⇧R",
                 "Agent feedback  R  ·  Threads  ⇧R",
             ),
-            answers,
+            answers || pending > 0,
             !self.p.clips.is_empty() || !self.p.feedback.is_empty(),
         ) {
-            self.perform(|s| s.show_feedback(None, answers));
+            self.perform(|s| s.show_feedback(None, answers || pending > 0));
         }
-        if answers {
+        if pending > 0 {
+            let center = review.right_top() + vec2(-1., 5.);
+            ui.painter().circle_filled(center, 8.5, ACCENT);
+            let badge = if pending > 9 {
+                "9+".into()
+            } else {
+                pending.to_string()
+            };
+            text(
+                ui,
+                center,
+                Align2::CENTER_CENTER,
+                badge,
+                bold(10.5),
+                ON_ACCENT,
+            );
+        } else if answers {
             ui.painter()
                 .circle_filled(review.right_top() + vec2(-1., 3.), 4., ACCENT);
         }
@@ -1014,7 +1049,7 @@ impl Editor {
             Dialog::Feedback => tr("Tilbakemelding", "Feedback"),
             Dialog::Links => tr("Finn originalfiler", "Locate originals"),
             Dialog::Project => tr("Prosjektinnstillinger", "Project settings"),
-            Dialog::Connect => tr("Koble til via MCP", "Connect via MCP"),
+            Dialog::Connect => tr("Koble til en agent", "Connect an agent"),
             Dialog::Conflict => tr("Endringer som ikke er lagret", "Unsaved changes"),
             Dialog::Close => tr("Jobb pågår", "Work in progress"),
         };
@@ -1029,12 +1064,12 @@ impl Editor {
             .show(ctx, |ui| {
                 ui.set_width(if dialog == Dialog::Help {
                     754.
-                } else if matches!(dialog, Dialog::Feedback | Dialog::Subtitles) {
-                    536.
                 } else if matches!(
                     dialog,
-                    Dialog::Connect | Dialog::Versions | Dialog::Markers | Dialog::Links
+                    Dialog::Feedback | Dialog::Connect | Dialog::Subtitles
                 ) {
+                    536.
+                } else if matches!(dialog, Dialog::Versions | Dialog::Markers | Dialog::Links) {
                     500.
                 } else {
                     420.
@@ -1157,89 +1192,6 @@ impl Editor {
         }
     }
 
-    fn connect_modal(&mut self, ui: &mut Ui, ctx: &Context) {
-        ui.label(tr("Velg en mappe som inneholder både prosjektet og mediefilene. Eksporter til samme mappe eller en undermappe.","Choose a folder that contains the project and its media. Export to the same folder or a subfolder."));
-        ui.add_space(6.);
-        ui.label(
-            RichText::new(self.root.display().to_string())
-                .color(MAIN)
-                .font(mono(13.)),
-        );
-        if btn(
-            ui,
-            i::FOLDER_OPEN,
-            tr("Velg mappe", "Choose folder"),
-            Btn::Soft,
-        ) {
-            self.perform(|s| {
-                if let Some(p) = platform::panel("folder", Some(&s.root), "")?
-                    .into_iter()
-                    .next()
-                {
-                    anyhow::ensure!(
-                        p.parent().is_some(),
-                        tr("Velg en prosjektmappe", "Select a project folder")
-                    );
-                    s.root = p;
-                }
-                Ok(())
-            });
-        }
-        let outside = self
-            .store
-            .as_ref()
-            .is_some_and(|s| !s.path.starts_with(&self.root))
-            || self.p.media.iter().any(|m| !m.path.starts_with(&self.root));
-        if outside && self.store.is_some() {
-            ui.colored_label(
-                ALERT,
-                tr(
-                    "Prosjektet eller en av filene ligger utenfor denne mappen.",
-                    "Your project or one of its files is outside this folder.",
-                ),
-            );
-        }
-        ui.add_space(7.);
-        ui.label(tr("Kopier kommandoen for klienten din og kjør den i Terminal. Åpne en ny økt i klienten etterpå.","Copy the command for your client, run it in Terminal, then start a new client session."));
-        let exe = std::env::current_exe().unwrap_or_default();
-        for (name, start) in [
-            ("Codex", "codex mcp add fjordcut --"),
-            (
-                "Claude Code",
-                "claude mcp add --transport stdio fjordcut --",
-            ),
-        ] {
-            let command = format!("{start} {} mcp --root {}", quote(&exe), quote(&self.root));
-            if btn(
-                ui,
-                i::COPY,
-                &crate::language::translated!("Kopier for {name}", "Copy for {name}"),
-                if outside && self.store.is_some() {
-                    Btn::Disabled
-                } else {
-                    Btn::Soft
-                },
-            ) {
-                ctx.copy_text(command);
-                self.notify(crate::language::translated!(
-                    "Kommando for {name} er kopiert",
-                    "Copied command for {name}"
-                ));
-            }
-        }
-        if let Some(project) = self
-            .store
-            .as_ref()
-            .and_then(|store| store.path.strip_prefix(&self.root).ok())
-            .map(Path::to_path_buf)
-            && !outside
-        {
-            self.edit_brief(ui, ctx, &project);
-        }
-        ui.add_space(6.);
-        ui.label(RichText::new(tr("MCP kjører lokalt. Klienten din kan sende tekst, filnavn, stillbilder og korte lydutdrag til en KI-tjeneste.","MCP runs locally. Your client may send text, file names, frames and short audio clips to an AI service.")).color(SUB).size(13.));
-    }
-
     fn conflict_modal(&mut self, ui: &mut Ui) {
         ui.label(tr("Originalen er bevart. Du kan lagre redigeringen som et eget prosjekt eller åpne versjonen på disken.","Your original is safe. Save your edits as a copy or reopen the version on disk."));
         if btn(
@@ -1259,17 +1211,27 @@ impl Editor {
             ),
             Btn::Danger,
         ) {
-            self.perform(|s| {
-                if let Some(store) = &s.store {
-                    s.accept(store.load()?, true);
-                }
-                s.dialog = None;
-                Ok(())
-            });
+            self.perform(Self::reload_conflict);
         }
     }
 
     fn close_modal(&mut self, ui: &mut Ui) {
+        if self.agents.run.is_some() {
+            ui.label(tr(
+                "Agenten behandler kommentarene dine.",
+                "Your agent is reviewing the comments.",
+            ));
+            if btn(
+                ui,
+                i::X,
+                tr("Avbryt gjennomgang", "Cancel review"),
+                Btn::Danger,
+            ) {
+                self.cancel_review();
+                self.dialog = None;
+            }
+            return;
+        }
         ui.label(tr(
             "Vent til jobben er ferdig, eller avbryt eksporten før du lukker prosjektet.",
             "Wait for the job to finish or cancel the export before closing the project.",
@@ -1566,8 +1528,4 @@ impl Editor {
             });
         }
     }
-}
-
-fn quote(p: &Path) -> String {
-    format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
 }

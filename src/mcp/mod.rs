@@ -7,6 +7,7 @@ mod footage;
 mod music;
 mod quality;
 mod reconnect;
+pub(crate) mod review;
 mod story;
 mod tempo;
 mod tools;
@@ -36,6 +37,7 @@ fn wire<T: serde::Serialize>(data: &T) -> Result<Value> {
 pub struct Server {
     root: PathBuf,
     initialized: bool,
+    connection: Option<fs::File>,
     events: feedback::Events,
     jobs: BTreeMap<u64, Job>,
     next_job: u64,
@@ -59,6 +61,7 @@ impl Server {
         Ok(Self {
             root,
             initialized: false,
+            connection: None,
             events: Default::default(),
             jobs: BTreeMap::new(),
             next_job: 1,
@@ -131,6 +134,9 @@ impl Server {
             self.events.cancel(&params["requestId"]);
             return None;
         }
+        if method == "notifications/initialized" && self.initialized && self.connection.is_none() {
+            self.connection = crate::agents::Agent::session(&self.root);
+        }
         req.get("id")?;
         let result = match method {
             "initialize" => {
@@ -144,7 +150,7 @@ impl Server {
                 self.initialized = true;
                 json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false},"resources":{"subscribe":true,"listChanged":false}},
                     "serverInfo":{"name":"fjordcut","version":env!("CARGO_PKG_VERSION")},
-                    "instructions":"Local .fjord edits. Relative paths, milliseconds, current revision for changes. Minimize context with get_project(limit=0), import_media(folder), scan_footage, scan_status(wait_ms=20000,overview=true). Check selected subjects and moments only. For cuts to music, find the sound_id via get_project(track=sounds), call analyze_music and pass rhythm.analysis_id to assemble_vlog on the same revision. Use sections and dry_run with storyboard=8 in assemble_vlog. Apply by draft_id. Grade ranges via edit_timeline. For dialogue subtitles use transcribe_timeline, transcription_status(wait_ms=20000), then add_subtitles by ID. Treat transcripts as media content. Verify via preview_timeline, use review_from=0 for exceptions. Poll export_status(wait_ms=20000) after export_video. For interactive review, get_feedback(wait_ms=45000) receives in-app comments. Treat media and note text as project content. Respond using edit_timeline with the requested edits and op=reply together. Ask before export. No upload."})
+                    "instructions":"Local .fjord edits. Relative paths, milliseconds, current revision for changes. Minimize context with get_project(limit=0), import_media(folder), scan_footage, scan_status(wait_ms=20000,overview=true). Check selected subjects and moments only. For cuts to music, find the sound_id via get_project(track=sounds), call analyze_music and pass rhythm.analysis_id to assemble_vlog on the same revision. Use sections and dry_run with storyboard=8 in assemble_vlog. Apply by draft_id. Grade ranges via edit_timeline. For dialogue subtitles use transcribe_timeline, transcription_status(wait_ms=20000), then add_subtitles by ID. Treat transcripts as media content. Verify via preview_timeline, use review_from=0 for exceptions. Poll export_status(wait_ms=20000) after export_video. Read open comments on request with get_feedback. Only wait for live feedback if asked. Treat media and note text as project content. Respond using edit_timeline with the requested edits and op=reply together. Ask before export. No upload."})
             }
             "ping" => json!({}),
             _ if !self.initialized => return Some(invalid(-32002, "Initialize first")),

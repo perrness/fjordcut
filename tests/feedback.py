@@ -11,10 +11,10 @@ from urllib.parse import quote
 from workflow import Client,decode
 
 
-def background(c,project):
+def background(c,project,**filters):
     c.seq+=1
     c.proc.stdin.write(json.dumps(dict(jsonrpc="2.0",id=c.seq,method="tools/call",
-        params=dict(name="get_feedback",arguments=dict(project=project,wait_ms=45000))))+"\n")
+        params=dict(name="get_feedback",arguments=dict(project=project,wait_ms=45000,**filters))))+"\n")
     c.proc.stdin.flush()
     return c.seq
 

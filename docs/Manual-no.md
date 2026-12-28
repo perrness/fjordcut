@@ -130,7 +130,11 @@ Lagre verdiene som en mal i prosjektet. ⌘C og ⌥⌘V kopierer også kamera-LU
 
 ## Agent og svar
 
-Trykk MCP og velg en mappe som inneholder både prosjektet og mediene. Følg oppsettet for din egen Codex- eller Claude Code-klient. Det klienten ber om, kan bli sendt til modelltilbyderen.
+Trykk MCP og velg en egen mappe for prosjektet og mediene. Trykk Koble til ved Codex eller Claude Code. Åpne samme mappe i en ny lokal økt. Godkjenn mappen og Fjordcut når klienten spør.
+
+Klar betyr at oppsettet er lagret i mappen. Aktiv økt betyr at klienten har startet serveren. Koble fra fjerner oppsettet for nye økter. Lukk aktive økter i klienten. Innstillingsfilene inneholder lokale filstier. Sjekk dem før du deler mappen.
+
+Bruk en klient du stoler på. Den kan sende tekst, filnavn, bilder og lydutdrag til modelltilbyderen. Vilkårene og bruksgrensene for kontoen din gjelder.
 
 ### Bestill en grovklipp
 
@@ -144,9 +148,27 @@ Agenten kan undersøke lokale stikkprøver, velge kapitler og bygge en redigerba
 
 Høyreklikk der du mener og skriv «la dette spille litt lenger». Bruk R for et bilde eller et helt klipp. Marker med I og O før R for å kommentere et tidsrom. ⌘Enter lagrer meldingen i prosjektet. Du kan velge om kommentaren gjelder et lag, ved å markere det før du peker.
 
-En aktiv agent kan hente meldingen via get_feedback og sende svar sammen med endringen. Hvert ventekall varer i opptil 45 sekunder. Hvis agenten har avsluttet, ligger kommentaren i innboksen til neste gang den leser prosjektet.
+### La agenten lytte mens du ser filmen
 
-Åpne samtalene med ⇧R. Et punkt følger samme kildebilde når klippet flyttes. Hvis bildet er klippet bort, blir samtalen merket som frakoblet. ⇧⌘C kopierer en referanse med tid og filnavn hvis du vil sende den manuelt.
+Når du har koblet til, trykk på Kopier lytteprompt i MCP eller under ⇧R. Lim den inn én gang i Claude Code eller Codex i samme prosjektmappe. Prompten ber agenten behandle både åpne og nye ønsker. Agenten lytter etter skriftlige kommentarer. Fjordcut bruker ikke mikrofonen til dette.
+
+MCP lytter betyr at agenten venter på en kommentar til denne filmen. Høyreklikk i bildet, skriv «litt mer farge her» og trykk ⌘Enter. Se videre. Trykk ⇧R for å lese svaret eller følge opp med «litt mindre» i samme samtale.
+
+Indikatoren kan forsvinne mens agenten jobber eller venter på godkjenning. Sjekk klienten hvis den ikke kommer tilbake. Kommentarene er lagret selv om økten stopper. Stopp oppdraget i klienten før du behandler en samlet runde. Økten fortsetter hvis du bare lukker panelet i Fjordcut.
+
+### Behandle kommentarene samlet
+
+Lagre kommentarer mens du ser filmen. Snakkeboblen teller åpne samtaler. Trykk ⇧R, velg Codex eller Claude Code og trykk Behandle kommentarer. Tallet på knappen viser hvor mange åpne samtaler som blir med. Fjordcut starter den lokale klienten du er logget inn i. Du trenger ingen lytteøkt eller egen server.
+
+Klienten får tekst, tider og innstillinger for det du har markert. Du kan legge ved et bildeark med små stillbilder og markeringene dine for denne runden. Knappen kan justere lengde, farger, utsnitt, lydnivå, toninger, titler og overlegg. En nål peker på motivet. Fargen endres for hele klipp. I et markert område kan du be om «litt mer farge» for å øke metningen fra hvert klipps eget nivå, eller «sett metningen til 1,2» for en felles verdi. Bruk den tilkoblede MCP-klienten for større oppgaver.
+
+For å dempe musikk under en video, marker musikksporet før du kommenterer. Ved et klippepunkt i samme opptak må det være plass til å forlenge bildet uten å vise samme sekvens to ganger. Lyd og lag kan bare forlenges så langt hovedsporet rekker.
+
+Vent med å redigere til runden er ferdig. Svar og endringer lagres samlet. Velg Angre runden eller trykk ⌘Z i samtalelisten. Gjør om med ⇧⌘Z. Hvis du avbryter, klienten feiler eller prosjektet endres, lagres ingen delvise resultater. Når du åpner en besvart samtale igjen, ser du det gamle svaret. Skriv en ny melding for å ta den med i neste runde.
+
+Hvis to kommentarer ber om samme justering, endres hvert klipp bare én gang. Foreslår klienten ulike verdier for samme innstilling på ett klipp, kan du samle ønskene i én samtale, merke den andre som ferdig og prøve igjen.
+
+Et punkt følger samme kildebilde når klippet flyttes. Hvis bildet er klippet bort, blir samtalen merket som frakoblet. ⇧⌘C kopierer en referanse med tid og filnavn hvis du vil sende den manuelt.
 
 ## Prosjektfiler
 
@@ -251,5 +273,5 @@ Lett, normal og skarp forhåndsvisning påvirker bare spilleren. Se den eksporte
 | --- | --- |
 | R / ⇧R | Skriv til agenten eller vis samtalene |
 | Høyreklikk | Pek på et bestemt sted i bildet |
-| ⌘Enter | Send kommentaren til prosjektets MCP-innboks |
+| ⌘Enter | Send eller lagre en kommentar |
 | ⇧⌘C | Kopier klippreferanse og tid |

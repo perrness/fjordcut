@@ -1,3 +1,4 @@
+mod agents;
 mod brief;
 mod chrome;
 mod edit;
@@ -106,6 +107,7 @@ struct Editor {
     can_undo: bool,
     can_redo: bool,
     saved_inode: u64,
+    saved_project: Option<Project>,
     watch_at: Instant,
     dirty: bool,
     changed_at: Instant,
@@ -114,6 +116,7 @@ struct Editor {
     message: Option<(Instant, String, bool)>,
     dialog: Option<Dialog>,
     root: PathBuf,
+    agents: agents::Panel,
     head: Ms,
     trim_source: Option<Ms>,
     playing: bool,
@@ -177,6 +180,8 @@ struct Preferences {
     automatic_updates: bool,
     grid: bool,
     panes: [f32; 3],
+    agent: Option<crate::agents::Agent>,
+    agent_folder: Option<PathBuf>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -185,6 +190,8 @@ impl Default for Preferences {
             automatic_updates: true,
             grid: true,
             panes: [0.; 3],
+            agent: None,
+            agent_folder: None,
         }
     }
 }
@@ -247,6 +254,7 @@ impl Editor {
             can_undo: false,
             can_redo: false,
             saved_inode: 0,
+            saved_project: None,
             watch_at: Instant::now(),
             dirty: false,
             changed_at: Instant::now(),
@@ -254,6 +262,7 @@ impl Editor {
             welcome: texture,
             message: None,
             dialog: None,
+            agents: Default::default(),
             root: home().join("Movies"),
             head: 0,
             trim_source: None,
@@ -389,15 +398,25 @@ impl Editor {
         self.subtitles.update(false);
         self.links = Default::default();
         self.review = Default::default();
+        // A connection made from Home has no project position to restore.
+        let connected = self.connected_folder(&store.path);
+        self.agents = Default::default();
         self.show_links = false;
         self.root = store.path.parent().unwrap().into();
         self.store = Some(store);
         self.accept(snap, true);
         self.restore_position();
+        if let Some(folder) = connected {
+            self.root = folder;
+        }
         self.remember();
     }
 
     fn accept(&mut self, snap: Snapshot, refresh: bool) {
+        if self.agents.run.is_none() {
+            self.agents.clear_outcome();
+        }
+        self.saved_project = Some(snap.project.clone());
         self.p = snap.project;
         self.revision = snap.revision;
         self.can_undo = snap.can_undo;
@@ -405,6 +424,9 @@ impl Editor {
         self.saved_inode = snap.inode;
         self.dirty = false;
         if refresh {
+            // A restored project can have the same revision and frame time.
+            // Request a fresh picture while keeping the draft and the pin.
+            self.review.pending = None;
             self.library_click = None;
             self.caption = None;
             self.extra.clear();
@@ -523,20 +545,33 @@ impl Editor {
         }
         self.p.validate()?;
         if self.inode() != self.saved_inode {
-            self.dialog = Some(Dialog::Conflict);
+            self.show_dialog(Dialog::Conflict);
             anyhow::bail!(tr(
                 "Prosjektet er endret utenfra",
                 "Another client changed this project"
             ));
         }
         if let Some(store) = &self.store {
-            let snap = store.save(self.revision, self.p.clone())?;
+            let snap =
+                store.save_from(self.revision, self.saved_project.as_ref(), self.p.clone())?;
             self.accept(snap, false);
         }
         Ok(())
     }
 
+    fn check_project_switch(&self) -> Result<()> {
+        ensure!(
+            self.agents.run.is_none(),
+            tr(
+                "Vent på gjennomgangen eller avbryt den i samtalelisten med ⇧R.",
+                "Wait for the review or cancel it in the thread list with ⇧R."
+            )
+        );
+        Ok(())
+    }
+
     fn open(&mut self, path: &Path) -> Result<()> {
+        self.check_project_switch()?;
         ensure!(
             !self.importing,
             tr("Vent til importen er ferdig", "Wait for import to finish")
@@ -549,6 +584,7 @@ impl Editor {
     }
 
     fn open_dialog(&mut self) -> Result<()> {
+        self.check_project_switch()?;
         self.pause();
         if let Some(path) = panel("open", self.folder(), "")?.first() {
             self.open(path)?;
@@ -557,6 +593,7 @@ impl Editor {
     }
 
     fn create(&mut self, copy: bool, folder: Option<&Path>) -> Result<bool> {
+        self.check_project_switch()?;
         self.pause();
         ensure!(
             !self.importing,
@@ -576,7 +613,12 @@ impl Editor {
         else {
             return Ok(false);
         };
-        let store = Store::new(&path)?;
+        self.create_at(&path, copy)?;
+        Ok(true)
+    }
+
+    fn create_at(&mut self, path: &Path, copy: bool) -> Result<()> {
+        let store = Store::new(path)?;
         let mut p = if copy {
             self.p.clone()
         } else {
@@ -588,20 +630,69 @@ impl Editor {
             .unwrap_or(tr("Min film", "My movie"))
             .to_owned();
         let snap = store.create(p)?;
+        let draft = (copy && self.dialog == Some(Dialog::Conflict) && self.review.interrupted)
+            .then(|| std::mem::take(&mut self.review));
         self.use_project(store, snap);
-        Ok(true)
+        if let Some(review) = draft {
+            self.review = review;
+            self.resume_feedback();
+        }
+        Ok(())
+    }
+
+    fn reload_conflict(&mut self) -> Result<()> {
+        if let Some(store) = &self.store {
+            self.accept(store.load()?, true);
+        }
+        self.dialog = None;
+        self.resume_feedback();
+        Ok(())
+    }
+
+    // A clean editor can propose changes without replacing a same-revision
+    // restore. On conflict, keep the rest of the UI in sync with disk.
+    fn update_saved(
+        &mut self,
+        refresh: bool,
+        change: impl FnOnce(&Store, u64, &Project) -> Result<Snapshot>,
+    ) -> Result<()> {
+        // Conflict recovery below may replace the editor state with disk.
+        ensure!(
+            !self.dirty,
+            tr("Lagre endringene først", "Save your changes first")
+        );
+        let store = self
+            .store
+            .as_ref()
+            .context(tr("Åpne et prosjekt først", "Open a project first"))?;
+        ensure!(
+            self.inode() == self.saved_inode,
+            tr(
+                "Prosjektet er endret. Åpne det på nytt.",
+                "Project changed. Reopen it."
+            )
+        );
+        match change(store, self.revision, &self.p) {
+            Ok(snap) => self.accept(snap, refresh),
+            Err(error) => {
+                // An in-place edit would be invisible to the inode watcher.
+                if let Ok(disk) = store.load()
+                    && (disk.revision != self.revision || disk.project != self.p)
+                {
+                    self.accept(disk, true);
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     fn history(&mut self, redo: bool) -> Result<()> {
         self.pause();
         self.save()?;
-        let store = self
-            .store
-            .as_ref()
-            .context(tr("Åpne et prosjekt først", "Open a project first"))?;
-        let snap = store.history(self.revision, redo, |_| Ok(()))?;
-        self.accept(snap, true);
-        Ok(())
+        self.update_saved(true, |store, rev, original| {
+            store.history_from(rev, Some(original), redo, |_| Ok(()))
+        })
     }
 
     fn import_panel(&mut self, lut: bool) -> Result<()> {
@@ -1168,6 +1259,9 @@ impl Editor {
             self.close_music(false);
         }
         self.pause();
+        if dialog == Dialog::Conflict && self.dialog == Some(Dialog::Feedback) {
+            self.interrupt_feedback();
+        }
         if dialog == Dialog::Project {
             self.workspace.project_name = None;
         }
@@ -1175,7 +1269,9 @@ impl Editor {
     }
 
     fn work_in_progress(&self) -> bool {
-        self.render.as_ref().is_some_and(Job::running) || self.importing
+        self.render.as_ref().is_some_and(Job::running)
+            || self.importing
+            || self.agents.run.is_some()
     }
 
     fn update_project(&mut self, ctx: &Context) {
@@ -1192,6 +1288,7 @@ impl Editor {
         if self.prefs.automatic_updates && self.updates.due() {
             self.updates.start(&self.workers);
         }
+        self.poll_review(ctx);
         if self.show_links && self.dialog.is_none() && !self.pointer_busy() {
             self.show_links = false;
             self.show_dialog(Dialog::Links);
@@ -1275,7 +1372,7 @@ impl eframe::App for Editor {
         {
             self.error(e);
             if self.dialog != Some(Dialog::Conflict) {
-                self.dialog = Some(Dialog::Conflict);
+                self.show_dialog(Dialog::Conflict);
             }
         }
         self.remember_position(ctx.input(|i| i.viewport().close_requested()));

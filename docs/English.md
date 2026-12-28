@@ -8,7 +8,11 @@ The app has a local ad hoc signature and no Apple Developer ID or notarization. 
 
 **F1** opens the searchable manual. Press **⌘/** for shortcuts. Press **J**, **K** and **L** for silent reverse, stop and forward playback. Mark a range with **I** and **O**. Play with **P** or loop with **⇧P**. **U** auditions local songs. Use **A** for the existing mix, **B** for a trial, **Enter** to apply or **Esc** to cancel.
 
-Right-click in the viewer to leave a pinned comment. **⌘Enter** posts to the project. An active agent can wait for feedback and batch its edits with a reply. Each wait lasts up to 45 seconds. A closed agent does not start automatically. The request remains available for the next session. Use **R** to comment on a frame, clip or range, **⇧R** to open conversations or **⇧⌘C** to copy a reference.
+The following two workflows use the [source build from `main`](Development.md#local-build). The 0.1.5 and 0.1.6 downloads use the [earlier MCP setup](https://github.com/perrness/fjordcut/blob/v0.1.5/docs/MCP.md).
+
+**Live feedback.** Connect your client under **MCP** and open the same folder in a new local session. Click **Copy listening prompt** and paste it once into Claude Code or Codex. When you see **MCP listening**, right-click the viewer, type a request and press **⌘Enter**. Check replies under **⇧R**. Stop the request in the client when you finish. This uses text comments and includes open requests. [How listening works](MCP.md#listen-while-you-watch).
+
+**Review later.** Right-click the viewer and press **⌘Enter** to save each comment as you watch. Use **R** for a frame, clip or range. Press **⇧R**, pick a local Codex or Claude Code client and process all open comments together. You can include a small sheet of marked frames. The client starts only when you run the review. **⌘Z** undoes the entire round. **⇧⌘C** copies a reference.
 
 Select **English** on the welcome screen or **EN** in the editor. The app remembers this choice, the panel sizes and the library view. A fresh checkout needs a [local build](Development.md).
 
@@ -55,7 +59,7 @@ Some sources require an initial, full-size conversion under ~/Library/Caches/Fjo
 
 ## Use an assistant
 
-Select **MCP**, choose the folder containing your project and media, copy the command for Codex or Claude Code and run it in Terminal. Start a new client session. Choose duration, pacing and a color style in the app and use **Copy edit brief**. Edit the request before sending it to your client.
+Select **MCP**, choose the folder containing your project and media, then click **Connect** beside Codex or Claude Code. Open the same folder in a new local session and approve access when prompted. Choose duration, pacing and a color style in the app and use **Copy edit brief**. Edit the request before sending it to your client.
 
 > Cut these four hours down to a twenty-minute YouTube travel vlog. Hook the audience with the summit, rewind to the ferry and end quietly by the water. Keep the shadows cool, the highlights warm and skin tones natural. Show me a contact sheet before export.
 
@@ -63,4 +67,4 @@ The agent can search approximate local subject labels and choose shots by number
 
 Named chapters become markers unless a note already exists at that time. The editor picks up saved changes. Each batch can be undone individually. The client can send frame thumbnails, text and file names to its provider. Choose a narrow folder and review your client's sharing settings.
 
-[Connection commands and tools](MCP.md) · [Build and test](Development.md)
+[Connection settings and tools](MCP.md) · [Build and test](Development.md)

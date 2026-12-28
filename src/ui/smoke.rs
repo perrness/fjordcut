@@ -13,6 +13,7 @@ pub(super) struct Test {
     before: Option<Project>,
     pub(super) poster: Option<TextureHandle>,
     input: usize,
+    button: Option<egui::Pos2>,
 }
 
 impl Test {
@@ -27,6 +28,7 @@ impl Test {
             before: None,
             poster: None,
             input: 0,
+            button: None,
             folder: std::env::var_os("FJORDCUT_SMOKE_DIR").map(Into::into),
         }
     }
@@ -50,6 +52,10 @@ impl Editor {
             );
             eprintln!("mode {} step {}", self.test.mode, self.test.input);
             std::process::exit(1);
+        }
+        if self.test.mode == "listen" {
+            self.listen_test(ctx, &folder);
+            return;
         }
         if self.test.mode == "subtitles" {
             match self.test.input {
@@ -249,6 +255,19 @@ impl Editor {
                     folder.join("controls.fjord")
                 );
                 self.test.before = Some(self.p.clone());
+                self.test.input = 1;
+            }
+            return;
+        }
+        if self.test.mode.starts_with("batch-") {
+            if self.test.input == 0 && self.shown && self.player.ready() {
+                assert_eq!(
+                    self.store.as_ref().unwrap().path,
+                    folder.join("batch.fjord")
+                );
+                self.seek(400, true);
+                self.show_dialog(Dialog::Connect);
+                self.test.bench.phase = Instant::now();
                 self.test.input = 1;
             }
             return;
@@ -679,6 +698,28 @@ impl Editor {
     pub(super) fn test_input(&mut self, ctx: &Context, input: &mut egui::RawInput) {
         use egui::{Event, Modifiers, PointerButton, pos2};
         let step = self.test.input;
+        if self.test.mode == "listen" {
+            // A full page of threads changes the centered modal's height
+            // during layout. Aim after the same settling time as batch_input.
+            if matches!(step, 1 | 2 | 4 | 5)
+                && self.test.bench.phase.elapsed() >= Duration::from_millis(350)
+                && let Some(pos) = self.test.button
+            {
+                input.events.push(Event::PointerMoved(pos));
+                if matches!(step, 2 | 5) {
+                    for pressed in [true, false] {
+                        input.events.push(Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        });
+                    }
+                }
+                self.test.input += 1;
+            }
+            return;
+        }
         if matches!(self.test.mode.as_str(), "menus" | "updates-manual") {
             return;
         }
@@ -687,6 +728,10 @@ impl Editor {
         }
         if self.test.mode == "feedback" {
             self.feedback_input(ctx, input, step);
+            return;
+        }
+        if self.test.mode.starts_with("batch-") {
+            self.batch_input(ctx, input, step);
             return;
         }
         if matches!(self.test.mode.as_str(), "controls" | "frames") {
@@ -1772,6 +1817,543 @@ impl Editor {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             _ => (),
+        }
+        self.test.input += 1;
+    }
+}
+
+impl Test {
+    fn agent(&self) -> crate::agents::Agent {
+        if self.mode.ends_with("claude") {
+            crate::agents::Agent::Claude
+        } else {
+            crate::agents::Agent::Codex
+        }
+    }
+
+    pub(super) fn remember_listen_button(&mut self, r: Rect) {
+        if self.mode == "listen" {
+            self.button = Some(r.center());
+        }
+    }
+
+    pub(super) fn remember_button(&mut self, agent: crate::agents::Agent, r: Rect) {
+        if self.mode.starts_with("batch-") && self.agent() == agent {
+            self.button = Some(r.center());
+        }
+    }
+}
+
+impl Editor {
+    // Intercept the app's clipboard command, never the user's clipboard.
+    // The other end of the test issues the copied MCP request over stdio.
+    fn listen_test(&mut self, ctx: &Context, folder: &Path) {
+        let copied = ctx.output_mut(|out| {
+            let mut result = None;
+            out.commands.retain(|cmd| {
+                if let egui::OutputCommand::CopyText(s) = cmd {
+                    result = Some(s.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            result
+        });
+        let waiting = self
+            .store
+            .as_ref()
+            .is_some_and(|store| crate::feedback::listening(&store.path));
+        assert!(self.agents.run.is_none());
+        let step = self.test.input;
+        match step {
+            0 if self.store.is_none() => {
+                let movie = fs::read_to_string(folder.join("project.txt")).unwrap();
+                let claude = crate::agents::Agent::Claude;
+                let other = folder.join("previous");
+                if folder.join(".mcp.json").exists() {
+                    // A manual MCP client need not identify as a managed connection.
+                    self.choose_agent_folder(folder).unwrap();
+                    self.open(&folder.join(Path::new(&movie).file_name().unwrap()))
+                        .unwrap();
+                } else if other.is_dir() {
+                    // Select a previously configured folder on Home, then
+                    // switch between two films with identical names.
+                    claude.configure(folder, true).unwrap();
+                    self.choose_agent_folder(&other).unwrap();
+                    self.registration(claude, true).unwrap();
+                    self.choose_agent_folder(folder).unwrap();
+                    self.open(&folder.join(Path::new(&movie).file_name().unwrap()))
+                        .unwrap();
+                } else {
+                    self.choose_agent_folder(folder).unwrap();
+                    self.registration(claude, true).unwrap();
+                }
+                self.open(&folder.join(movie)).unwrap();
+                return;
+            }
+            0 if self.shown && self.player.ready() => {
+                assert_eq!(
+                    self.root, folder,
+                    "Keep the folder connected on the welcome screen"
+                );
+                self.show_dialog(Dialog::Connect);
+                self.test.bench.phase = Instant::now();
+            }
+            3 | 6 => {
+                let prompt = copied.unwrap_or_else(|| {
+                    panic!(
+                        "Copy the listening prompt at step {step}. {:?}",
+                        self.message
+                    )
+                });
+                assert!(!waiting);
+                assert_eq!(self.revision, 3);
+                self.test.button = None;
+                if self.test.input == 3 {
+                    fs::write(folder.join("connect.txt"), prompt).unwrap();
+                    self.show_feedback(None, true).unwrap();
+                    self.test.bench.phase = Instant::now();
+                } else {
+                    assert_eq!(
+                        fs::read_to_string(folder.join("connect.txt")).unwrap(),
+                        prompt
+                    );
+                    self.dialog = None;
+                    self.seek(400, true);
+                    fs::write(folder.join("prompt.txt"), prompt).unwrap();
+                }
+            }
+            7 if waiting => {
+                self.show_feedback(Some([0.6, 0.4]), false).unwrap();
+            }
+            8 if !self.review.loading && self.listening() => {
+                assert!(self.test.button.is_none());
+                self.review.draft = "Litt lenger.".into();
+                self.post_feedback().unwrap();
+                assert_eq!(self.open_requests(), 1);
+            }
+            9 if self.revision == 5 && waiting => {
+                assert_eq!(self.p.clips[0].out_ms, 1750);
+                assert_eq!(self.open_requests(), 0);
+                self.show_feedback(None, true).unwrap();
+                self.open_thread(self.p.feedback.last().unwrap().id);
+            }
+            10 if !self.review.loading && self.listening() => {
+                self.review.draft = "Mer farge.".into();
+                self.post_feedback().unwrap();
+                assert_eq!(self.open_requests(), 1);
+            }
+            11 if self.revision == 7 && waiting => {
+                assert_eq!(self.p.clips[0].grade.saturation, 1.14);
+                assert_eq!(self.p.feedback.last().unwrap().messages.len(), 4);
+                assert_eq!(self.open_requests(), 0);
+                fs::write(folder.join("waiting"), "ready").unwrap();
+            }
+            12 if !self.listening() && !waiting => {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            _ => return,
+        }
+        self.test.input += 1;
+    }
+
+    fn queue_finished_import(&mut self, path: PathBuf) {
+        let mut source = self.p.media[0].clone();
+        fs::copy(&source.path, &path).unwrap();
+        source.path = path;
+        self.importing = true;
+        self.workers.finish_test_import(source);
+    }
+
+    fn batch_input(&mut self, ctx: &Context, input: &mut egui::RawInput, step: usize) {
+        use egui::{Event, Modifiers, PointerButton};
+        let key = |input: &mut egui::RawInput, k, modifiers| {
+            input.modifiers = modifiers;
+            for pressed in [true, false] {
+                input.events.push(Event::Key {
+                    key: k,
+                    physical_key: Some(k),
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                });
+            }
+        };
+        // A background window can wait longer than the click timeout
+        // between repaints. Hover first, then send a short click in one frame.
+        let click = |input: &mut egui::RawInput, pos, button| {
+            for pressed in [true, false] {
+                input.events.push(Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+        };
+        let agent = self.test.agent();
+        let success = matches!(
+            self.test.mode.as_str(),
+            "batch-codex"
+                | "batch-claude"
+                | "batch-image-codex"
+                | "batch-image-claude"
+                | "batch-import"
+        );
+        let folder = self.test.folder.as_ref().unwrap().clone();
+        let marker = folder.join("invoked");
+        let imports = self.test.mode == "batch-import";
+        let conflict = self.test.mode.starts_with("batch-conflict-");
+        match step {
+            1..=3 | 16..=18 | 22..=24 => {
+                if self.test.bench.phase.elapsed() < Duration::from_millis(350) {
+                    return;
+                }
+                let pos = self.test.button.expect("expected a client button");
+                input.events.push(Event::PointerMoved(pos));
+                if matches!(step, 3 | 18 | 24) {
+                    click(input, pos, PointerButton::Primary);
+                }
+            }
+            4 => {
+                assert_eq!(self.prefs.agent, Some(agent), "{:?}", self.message);
+                assert!(agent.configured(&folder).unwrap());
+                assert!(
+                    agent
+                        .program()
+                        .unwrap()
+                        .starts_with(folder.parent().unwrap().join("home/.local/bin"))
+                );
+                fs::copy(folder.join(agent.config()), folder.join("registered")).unwrap();
+                self.test.button = None;
+                self.test.bench.phase = Instant::now();
+                key(input, Key::Escape, Modifiers::NONE);
+            }
+            5..=6 => {
+                assert!(self.dialog.is_none());
+                let pos = self.preview_rect.min + self.preview_rect.size() * egui::vec2(0.6, 0.4);
+                input.events.push(Event::PointerMoved(pos));
+                if self.test.bench.phase.elapsed() < Duration::from_millis(210) {
+                    return;
+                }
+                if step == 6 {
+                    click(input, pos, PointerButton::Secondary);
+                }
+            }
+            7 | 11 if self.review.loading || !ctx.wants_keyboard_input() => {
+                assert!(
+                    self.dialog == Some(Dialog::Feedback),
+                    "Missing feedback dialog after step {}",
+                    step - 1
+                );
+                return;
+            }
+            7 => input.events.push(Event::Text("Litt lenger.".into())),
+            8 if self.test.mode == "batch-inplace" => {
+                if self.test.revision == 0 {
+                    // A same-revision restore can move the subject under a pin.
+                    assert!(self.review.poster.is_some());
+                    self.test.revision = self.review.request;
+                    let path = folder.join("batch.fjord");
+                    let mut saved: serde_json::Value =
+                        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                    saved["project"]["clips"][0]["zoom"] = serde_json::json!(1.25);
+                    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+                    assert_eq!(self.inode(), self.saved_inode);
+                    assert!(self.post_feedback().is_err());
+                    assert_eq!(self.p.clips[0].zoom, 1.25);
+                    assert_eq!(self.open_requests(), 0);
+                    return;
+                }
+                assert_ne!(
+                    self.review.request, self.test.revision,
+                    "Reload the pinned frame"
+                );
+                if self.review.loading {
+                    return;
+                }
+                assert!(self.review.poster.is_some());
+                assert!(self.review.target.as_ref().unwrap().pin.is_some());
+                assert_eq!(self.review.draft, "Litt lenger.");
+                key(input, Key::Enter, Modifiers::COMMAND);
+            }
+            8 if conflict => {
+                assert_eq!(self.review.draft, "Litt lenger.");
+                let store = self.store.as_ref().unwrap();
+                let mut other = self.p.clone();
+                other.name = "External".into();
+                store.save(self.revision, other).unwrap();
+                self.queue_finished_import(folder.join("arrival.mov"));
+                key(input, Key::Enter, Modifiers::COMMAND);
+            }
+            9 if conflict => {
+                assert!(self.dialog == Some(Dialog::Conflict));
+                assert_eq!(self.p.media.len(), 2);
+                assert!(self.dirty);
+                let target = self.review.target.clone();
+                if self.test.mode.ends_with("copy") {
+                    self.create_at(&folder.join("Recovery.fjord"), true)
+                        .unwrap();
+                } else {
+                    self.reload_conflict().unwrap();
+                }
+                assert!(
+                    self.dialog == Some(Dialog::Feedback),
+                    "Reopen the interrupted comment"
+                );
+                assert_eq!(self.review.draft, "Litt lenger.");
+                assert!(self.review.target.as_ref().unwrap().pin.is_some());
+                assert_eq!(self.review.target, target);
+                assert_eq!(self.open_requests(), 0, "Wait for confirmation");
+            }
+            10 if conflict => {
+                if self.review.loading || !ctx.wants_keyboard_input() {
+                    return;
+                }
+                assert!(self.review.poster.is_some());
+                key(input, Key::Enter, Modifiers::COMMAND);
+            }
+            11 if conflict => {
+                assert!(self.dialog.is_none());
+                assert_eq!(self.open_requests(), 1);
+                assert!(!marker.exists());
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            8 if imports => {
+                assert!(ctx.wants_keyboard_input());
+                self.queue_finished_import(folder.join("arrival.mov"));
+                key(input, Key::Enter, Modifiers::COMMAND);
+            }
+            8 | 12 => key(input, Key::Enter, Modifiers::COMMAND),
+            9 if imports && self.p.media.len() != 2 => panic!("Lost the completed import on post"),
+            9 if ctx.wants_keyboard_input() => return,
+            9 => {
+                assert_eq!(self.open_requests(), 1);
+                if imports {
+                    let disk = self.store.as_ref().unwrap().load().unwrap();
+                    assert_eq!(disk.project, self.p);
+                    assert_eq!(disk.project.media.len(), 2);
+                    assert_eq!(disk.revision, 5);
+                }
+                self.seek(850, true);
+            }
+            10 => key(input, Key::R, Modifiers::NONE),
+            11 => input.events.push(Event::Text("Mer farge.".into())),
+            13 if ctx.wants_keyboard_input() => return,
+            13 => {
+                assert!(self.dialog.is_none());
+                assert_eq!(self.open_requests(), 2);
+                assert_eq!(self.revision, if imports { 6 } else { 5 });
+                if imports {
+                    let id = self.p.feedback[0].id;
+                    self.queue_finished_import(folder.join("departure.mov"));
+                    self.handle_workers();
+                    assert!(self.dirty);
+                    self.change_status(id, crate::feedback::Status::Done)
+                        .unwrap();
+                    let disk = self.store.as_ref().unwrap().load().unwrap();
+                    assert_eq!(disk.project, self.p);
+                    assert_eq!(disk.project.media.len(), 3);
+                    assert_eq!(self.open_requests(), 1);
+                    self.history(false).unwrap();
+                    assert_eq!(self.p.media.len(), 3, "Undo only the status change");
+                    assert_eq!(self.open_requests(), 2);
+                    assert_eq!(self.revision, 9);
+                }
+                assert!(!marker.exists());
+                if matches!(self.test.mode.as_str(), "batch-home" | "batch-page-change") {
+                    let t = self.p.feedback[0].target.clone();
+                    for _ in 2..21 {
+                        self.p.comment(t.clone(), "Next page").unwrap();
+                    }
+                    self.dirty = true;
+                    self.save().unwrap();
+                }
+                self.test.before = Some(self.p.clone());
+                key(input, Key::R, Modifiers::SHIFT);
+            }
+            14 => {
+                assert!(self.review.list && self.dialog == Some(Dialog::Feedback));
+                assert!(!self.review.frames);
+                self.review.frames = self.test.mode.starts_with("batch-image-");
+                self.test.bench.phase = Instant::now();
+            }
+            15 => assert!(!marker.exists()),
+            19 => {
+                let blocked = self.test.mode == "batch-image-stall";
+                if self.agents.run.is_some() {
+                    if blocked && folder.join("preparing").exists() {
+                        if self.test.revision == 0 {
+                            self.test.bench.phase = Instant::now();
+                            self.test.revision = 1;
+                            self.cancel_review();
+                        }
+                        assert!(
+                            self.test.bench.phase.elapsed() < Duration::from_secs(2),
+                            "Cancelling a contact sheet must release the editor"
+                        );
+                    }
+                    if marker.exists() {
+                        if self.test.mode == "batch-home" {
+                            // A ready update must wait for the review to finish.
+                            if self.test.revision == 0 {
+                                self.updates.install = updates::Install::Ready;
+                                assert!(self.work_in_progress());
+                                assert!(self.restart_for_update().is_err());
+                                assert!(self.updates.install == updates::Install::Ready);
+                                self.updates.install = updates::Install::Idle;
+                            }
+                            match self.test.revision {
+                                0 => key(input, Key::Escape, Modifiers::NONE),
+                                1..=3 => {
+                                    assert!(self.dialog.is_none());
+                                    let pos = egui::pos2(140., 29.);
+                                    input.events.push(Event::PointerMoved(pos));
+                                    if self.test.revision > 1 {
+                                        input.events.push(Event::PointerButton {
+                                            pos,
+                                            button: PointerButton::Primary,
+                                            pressed: self.test.revision == 2,
+                                            modifiers: Modifiers::NONE,
+                                        });
+                                    }
+                                }
+                                4 => {
+                                    assert!(
+                                        self.store.is_some(),
+                                        "Home abandoned a running review"
+                                    );
+                                    assert_eq!(
+                                        self.agents.run.as_ref().unwrap().progress(),
+                                        (1, 2)
+                                    );
+                                    self.cancel_review();
+                                }
+                                _ => (),
+                            }
+                            self.test.revision += 1;
+                        } else if self.test.mode == "batch-cancel" {
+                            self.cancel_review();
+                        } else if self.test.mode == "batch-stale" {
+                            self.p.name = "Newer edit".into();
+                            self.dirty = true;
+                            self.save().unwrap();
+                        }
+                    }
+                    return;
+                }
+                if blocked {
+                    assert_eq!(self.test.revision, 1);
+                    assert!(!self.work_in_progress());
+                    assert!(!marker.exists(), "Agent started after cancellation");
+                    assert!(self.check_project_switch().is_ok());
+                } else {
+                    assert!(marker.exists(), "agent did not run {:?}", self.message);
+                }
+                if self.test.mode == "batch-home" {
+                    assert!(self.test.revision >= 5);
+                    assert!(self.store.is_some());
+                    assert_eq!(self.open_requests(), 21);
+                    assert_eq!(self.p, self.test.before.clone().unwrap());
+                } else if self.test.mode == "batch-page-change" {
+                    assert!(
+                        !folder.join("late").exists(),
+                        "Client called after project changed"
+                    );
+                    assert_eq!(self.open_requests(), 21);
+                    assert_eq!(self.revision, 6);
+                    assert_eq!(self.p.name, "External edit");
+                } else if self.test.mode == "batch-history" {
+                    assert_eq!(self.open_requests(), 0);
+                    assert_eq!(self.revision, 6);
+                    key(input, Key::Escape, Modifiers::NONE);
+                } else if self.test.mode == "batch-stale" {
+                    assert_eq!(self.p.name, "Newer edit");
+                    assert_eq!(self.open_requests(), 2);
+                    assert_eq!(self.revision, 6);
+                } else if self.test.mode == "batch-inplace" {
+                    assert_eq!(self.p.name, "External edit", "Preserve same-inode edits");
+                    assert_eq!(self.open_requests(), 2);
+                    assert_eq!(self.revision, 5);
+                } else if !success {
+                    assert_eq!(
+                        self.open_requests(),
+                        2,
+                        "Ignore incomplete or conflicting replies"
+                    );
+                    assert_eq!(self.p, self.test.before.clone().unwrap());
+                    assert_eq!(self.revision, 5);
+                } else {
+                    assert!(!self.review.frames);
+                    assert_eq!(
+                        self.revision,
+                        if imports { 10 } else { 6 },
+                        "{:?}",
+                        self.message
+                    );
+                    assert_eq!(self.open_requests(), 0);
+                    assert_eq!(self.p.clips[0].out_ms, 1750);
+                    assert_eq!(self.p.clips[0].grade.saturation, 1.14);
+                    assert!(
+                        self.p
+                            .feedback
+                            .iter()
+                            .all(|n| n.status == crate::feedback::Status::Answered)
+                    );
+                    assert!(self.dialog == Some(Dialog::Feedback) && self.review.list);
+                    if self.test.mode.ends_with("claude") {
+                        assert!(unsafe { fc_choose_menu(c"cmd-z".as_ptr()) });
+                        self.menu_input(input);
+                    } else {
+                        key(input, Key::Z, Modifiers::COMMAND);
+                    }
+                }
+            }
+            20 if self.test.mode == "batch-history" => {
+                assert!(self.dialog.is_none());
+                let path = folder.join("batch.fjord");
+                let mut saved: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                saved["project"]["name"] = serde_json::json!("Recovered");
+                fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+                assert_eq!(self.inode(), self.saved_inode);
+                key(input, Key::Z, Modifiers::COMMAND);
+            }
+            20 => {
+                if success {
+                    assert_eq!(self.open_requests(), 2, "Undo from the feedback list");
+                    assert_eq!(self.p, self.test.before.clone().unwrap());
+                    if self.test.mode.ends_with("claude") {
+                        assert!(unsafe { fc_choose_menu(c"redo".as_ptr()) });
+                        self.menu_input(input);
+                    } else {
+                        key(input, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+                    }
+                }
+            }
+            21 => {
+                if self.test.mode == "batch-history" {
+                    assert_eq!(
+                        self.p.name, "Recovered",
+                        "Keep external edit on editor undo"
+                    );
+                    assert_eq!(self.revision, 6);
+                }
+                if success {
+                    assert_eq!(self.open_requests(), 0, "Redo from the feedback list");
+                    assert!(self.dialog == Some(Dialog::Feedback) && self.review.list);
+                }
+                self.test.button = None;
+                self.show_dialog(Dialog::Connect);
+                self.test.bench.phase = Instant::now();
+            }
+            25 => {
+                assert!(!agent.configured(&folder).unwrap());
+                fs::write(folder.join("complete"), self.revision.to_string()).unwrap();
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            _ => return,
         }
         self.test.input += 1;
     }

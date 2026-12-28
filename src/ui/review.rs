@@ -17,13 +17,15 @@ pub(super) struct Review {
     pub target: Option<Target>,
     pub thread: Option<ItemId>,
     pub list: bool,
+    pub frames: bool,
     pub draft: String,
+    pub(super) interrupted: bool,
     pub poster: Option<TextureHandle>,
     pub request: u64,
     pub loading: bool,
-    pending: Option<(u64, Ms)>,
+    pub(super) pending: Option<(u64, Ms)>,
     focus: bool,
-    done: bool,
+    pub done: bool,
     signal: Option<(Instant, bool)>,
 }
 
@@ -126,12 +128,51 @@ impl Editor {
         };
         self.review.draft.clear();
         self.review.list = list || self.review.target.is_none();
+        self.review.frames = false;
         self.review.done = false;
         self.review.focus = !self.review.list;
         self.review.pending = None;
         self.review.signal = None;
         self.show_dialog(Dialog::Feedback);
         Ok(())
+    }
+
+    // A concurrent import can force a save while the text field has focus.
+    // Keep the draft separate from both projects until the editor confirms it.
+    pub(super) fn interrupt_feedback(&mut self) {
+        if !self.review.draft.is_empty() {
+            self.review.interrupted = true;
+            if let Some(id) = self.review.thread
+                && let Some(note) = self.p.feedback.iter().find(|n| n.id == id)
+            {
+                self.review.target = Some(note.target.clone());
+            }
+        }
+    }
+
+    pub(super) fn resume_feedback(&mut self) {
+        if !std::mem::take(&mut self.review.interrupted) {
+            return;
+        }
+        let review = &mut self.review;
+        review.thread = review.thread.filter(|id| {
+            self.p
+                .feedback
+                .iter()
+                .any(|n| n.id == *id && Some(&n.target) == review.target.as_ref())
+        });
+        review.list = false;
+        review.focus = true;
+        review.frames = false;
+        review.poster = None;
+        review.loading = false;
+        review.pending = None;
+        review.signal = None;
+        self.show_dialog(Dialog::Feedback);
+        self.notify(tr(
+            "Utkastet er bevart. Sjekk bildet før du sender.",
+            "Draft restored. Check the frame before sending.",
+        ));
     }
 
     pub(super) fn open_thread(&mut self, id: ItemId) {
@@ -176,7 +217,7 @@ impl Editor {
         self.copy_reference(&target)
     }
 
-    fn listening(&mut self) -> bool {
+    pub(super) fn listening(&mut self) -> bool {
         if self
             .review
             .signal
@@ -192,6 +233,9 @@ impl Editor {
     }
 
     pub(super) fn post_feedback(&mut self) -> Result<()> {
+        // An import can finish while the draft has focus. Commit it as
+        // its own step before comparing the comment's base with disk.
+        self.save()?;
         let mut p = self.p.clone();
         let text = &self.review.draft;
         if let Some(id) = self.review.thread {
@@ -204,39 +248,44 @@ impl Editor {
                 .context(tr("Velg et klipp", "Choose a clip"))?;
             p.comment(t, text)?;
         }
+        self.review.signal = None;
         let waiting = self.listening();
         // Stage the change separately. If an agent just wrote, refresh and
         // let the user retry with the same draft rather than losing it.
-        let snap = self
-            .store
-            .as_ref()
-            .context("No project")?
-            .save(self.revision, p)?;
-        self.accept(snap, false);
+        self.update_saved(false, |store, rev, original| {
+            store.save_from(rev, Some(original), p)
+        })?;
         self.review.draft.clear();
         self.review.range = [None, None];
         self.dialog = None;
         self.notify(if waiting {
-            tr("Tilbakemelding sendt til MCP", "Feedback sent to MCP")
+            tr(
+                "Kommentar lagret   ·   MCP lytter",
+                "Comment saved   ·   MCP listening",
+            )
         } else {
             tr(
-                "Lagret i prosjektet. Agenten kan hente via MCP.",
-                "Saved for the agent to read via MCP.",
+                "Kommentar lagret   ·   Behandle alle med ⇧R",
+                "Comment saved   ·   Review all with ⇧R",
             )
         });
         Ok(())
     }
 
-    fn change_status(&mut self, id: ItemId, new: Status) -> Result<()> {
+    pub(super) fn change_status(&mut self, id: ItemId, new: Status) -> Result<()> {
+        self.save()?;
         let mut p = self.p.clone();
-        p.note_mut(id)?.status = new;
-        let snap = self
-            .store
-            .as_ref()
-            .context("No project")?
-            .save(self.revision, p)?;
-        self.accept(snap, false);
+        let note = p.note_mut(id)?;
+        note.status = if new == Status::Open && note.messages.last().is_some_and(|m| m.agent) {
+            Status::Answered
+        } else {
+            new
+        };
+        self.update_saved(false, |store, rev, original| {
+            store.save_from(rev, Some(original), p)
+        })?;
         self.review.list = true;
+        self.review.done = false;
         self.review.thread = None;
         self.review.draft.clear();
         Ok(())
@@ -288,20 +337,24 @@ impl Editor {
                 self.review.list = true;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(if listening {
-                        tr("●  MCP lytter", "●  MCP listening")
-                    } else {
-                        tr("MCP  ·  Innboks", "MCP  ·  Inbox")
-                    })
-                    .color(if listening { ACCENT } else { SUB })
-                    .size(13.),
-                );
+                if listening {
+                    ui.label(
+                        RichText::new(tr("●  MCP lytter", "●  MCP listening"))
+                            .color(ACCENT)
+                            .size(13.),
+                    )
+                    .on_hover_text(tr(
+                        "Agenten venter på kommentarer til denne filmen. Stopp i klienten.",
+                        "Your agent is waiting for comments on this film. Stop in your client.",
+                    ));
+                } else if self.agents.run.is_none() {
+                    self.listen_button(ui, false);
+                }
             });
         });
         ui.add_space(4.);
         if self.review.list {
-            self.threads(ui);
+            self.threads(ui, listening);
             return;
         }
         let note = self
@@ -583,13 +636,13 @@ impl Editor {
         ui.add_space(2.);
         let hint = if listening {
             tr(
-                "Agenten venter på en kommentar via MCP.",
-                "The agent is waiting for feedback via MCP.",
+                "Agenten henter kommentaren når du lagrer. Stopp i klienten.",
+                "Your agent picks up the comment when you save. Stop in your client.",
             )
         } else {
             tr(
-                "Lagres i prosjektet til agenten henter via MCP.",
-                "Saved with the project until your agent checks MCP.",
+                "Lagre underveis. Trykk ⇧R når du vil behandle kommentarene samlet.",
+                "Save as you watch. Press ⇧R when you’re ready to run all comments.",
             )
         };
         ui.label(RichText::new(hint).color(SUB).size(13.));
@@ -614,7 +667,11 @@ impl Editor {
             ui,
             inside(footer, footer.width() - 192., 0., 192., 36.),
             i::PAPER_PLANE_TILT,
-            tr("Send til agent  ⌘Enter", "Send to agent  ⌘Enter"),
+            if listening {
+                tr("Send  ⌘Enter", "Send  ⌘Enter")
+            } else {
+                tr("Lagre  ⌘Enter", "Save  ⌘Enter")
+            },
             if can_send {
                 Btn::Primary
             } else {
@@ -627,11 +684,14 @@ impl Editor {
         }
     }
 
-    fn threads(&mut self, ui: &mut Ui) {
+    fn threads(&mut self, ui: &mut Ui, listening: bool) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.review.done, false, tr("Aktive", "Active"));
             ui.selectable_value(&mut self.review.done, true, tr("Ferdige", "Done"));
         });
+        if !self.review.done {
+            self.review_actions(ui, listening);
+        }
         let entries = self
             .p
             .feedback
@@ -652,7 +712,7 @@ impl Editor {
         let mut go = None;
         ScrollArea::vertical()
             .id_salt("threads")
-            .max_height(320.)
+            .max_height((ui.ctx().content_rect().height() - 380.).clamp(140., 320.))
             .auto_shrink([false, true])
             .show_rows(ui, 59., entries.len(), |ui, range| {
                 for index in range {

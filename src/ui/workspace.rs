@@ -16,6 +16,8 @@ use std::{fs, path::PathBuf, time::Instant};
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Position {
     project: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_folder: Option<PathBuf>,
     revision: u64,
     head: Ms,
     selected: Option<Id>,
@@ -61,8 +63,21 @@ impl Editor {
         let Some(store) = &self.store else { return };
         if let Some(v) = Position::read()
             .into_iter()
-            .find(|p| p.project == store.path && p.revision == self.revision)
+            .find(|p| p.project == store.path)
         {
+            // A client can finish the cut while the editor is closed. Keep
+            // the chosen folder across revisions, but reset the playhead.
+            if let Some(folder) = &v.agent_folder
+                && folder.is_absolute()
+                && folder.parent().is_some()
+                && store.path.starts_with(folder)
+                && folder.is_dir()
+            {
+                self.root = folder.clone();
+            }
+            if v.revision != self.revision {
+                return;
+            }
             self.head = v.head.clamp(0, self.p.duration());
             self.selected = v.selected.filter(|&id| self.p.position(id).is_some());
             self.rail.zoom = v.zoom.clamp(1., 25_000.);
@@ -88,6 +103,9 @@ impl Editor {
         self.workspace.checked = Some(Instant::now());
         let pos = Position {
             project: store.path.clone(),
+            agent_folder: (store.path.starts_with(&self.root)
+                && store.path.parent() != Some(&self.root))
+            .then(|| self.root.clone()),
             revision: self.revision,
             head: self.head,
             selected: self.selected,
@@ -132,7 +150,7 @@ impl Editor {
             .as_ref()
             .context(tr("Åpne et prosjekt", "Open a project"))?;
         let p = store.version(&version.file)?.load()?.project;
-        let snap = store.save(self.revision, p)?;
+        let snap = store.save_from(self.revision, Some(&self.p), p)?;
         self.selected = None;
         self.rail = Default::default();
         self.head = 0;

@@ -101,10 +101,6 @@ fn source(program: &Path, src: &Path) -> Result<Command> {
     Ok(cmd)
 }
 
-pub(crate) fn prepare(src: &Path) -> Result<PathBuf> {
-    prepare_with_progress(src, None)
-}
-
 // Header inspection and conversion both read an already opened source from
 // stdin. Keep stderr off a pipe so a long diagnostic can't block cancellation.
 fn capture(cmd: &mut Command, progress: Option<&Progress>) -> Result<Output> {
@@ -258,6 +254,7 @@ use std::{
     io::{Read, Seek},
     os::fd::AsRawFd,
     process::ChildStdin,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
 };
@@ -269,14 +266,22 @@ fn encoder() -> Result<Command> {
     Ok(cmd)
 }
 
-pub(crate) fn wait_for_child(mut child: Child, progress: &Progress) -> std::io::Result<ExitStatus> {
+pub(crate) fn wait_for_child(child: Child, progress: &Progress) -> std::io::Result<ExitStatus> {
+    supervise(child, || progress.check().is_err()).map(|(exit, _)| exit)
+}
+
+// Distinguish an encoder error (which may break the writer's pipe) from
+// the reader failing first and forcing us to stop a still-running encoder.
+fn supervise(mut child: Child, stop: impl Fn() -> bool) -> std::io::Result<(ExitStatus, bool)> {
+    use std::os::unix::process::ExitStatusExt;
     loop {
-        if progress.check().is_err() {
-            let _ = child.kill();
-            return child.wait();
-        }
         if let Some(code) = child.try_wait()? {
-            return Ok(code);
+            return Ok((code, false));
+        }
+        if stop() {
+            let killed = child.kill().is_ok();
+            let exit = child.wait()?;
+            return Ok((exit, killed && exit.signal() == Some(libc::SIGKILL)));
         }
         thread::sleep(Duration::from_millis(40));
     }
@@ -293,15 +298,28 @@ fn run(
     let mut log = tempfile::tempfile()?;
     let mut child = cmd.stdin(Stdio::piped()).stderr(log.try_clone()?).spawn()?;
     let input = child.stdin.take().unwrap();
+    // A stalled native reader may still own its copy of the pipe when
+    // the caller times out. Stop FFmpeg without waiting for that EOF.
+    let failed = AtomicBool::new(false);
     let (frames, exit) = thread::scope(|scope| {
-        let wait = scope.spawn(move || wait_for_child(child, progress));
-        (writer(input), wait.join().unwrap())
+        let wait = scope.spawn(|| {
+            supervise(child, || {
+                failed.load(Ordering::Relaxed) || progress.check().is_err()
+            })
+        });
+        let frames = writer(input);
+        failed.store(frames.is_err(), Ordering::Relaxed);
+        (frames, wait.join().unwrap())
     });
     progress.check()?;
-    if !exit?.success() {
+    let (exit, interrupted) = exit?;
+    if !exit.success() && !interrupted {
         log.rewind()?;
         let mut message = vec![];
         log.take(2000).read_to_end(&mut message)?;
+        if message.is_empty() && frames.is_err() {
+            return frames;
+        }
         bail!(
             "{} {}",
             tr("Koderen stoppet.", "Encoding failed."),
@@ -543,4 +561,38 @@ pub(crate) fn encode(
             Span(progress, base, 1. - base),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn report_encoder_diagnostics_when_it_exits_early() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "echo 'Unknown encoder test-av1' >&2; exit 78"]);
+        let error = run(cmd, &Progress::default(), |mut pipe| {
+            pipe.write_all(&vec![0; 1024 * 1024])?;
+            Ok(1)
+        })
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("Unknown encoder test-av1"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn keep_the_reader_error_when_fjordcut_stopped_the_encoder() {
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("5");
+        let start = std::time::Instant::now();
+        let error = run(cmd, &Progress::default(), |_| {
+            bail!("video reader timed out")
+        })
+        .unwrap_err();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert_eq!(error.to_string(), "video reader timed out");
+    }
 }

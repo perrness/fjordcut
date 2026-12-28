@@ -178,6 +178,38 @@ impl Edit {
         p: &mut Project,
         clipboard: &mut Option<Arc<Bundle>>,
     ) -> Result<Vec<Id>> {
+        let created = self.assign(p, clipboard, false)?;
+        // Ordinary MCP operations can depend on previous timeline
+        // calculations. Never expose an invalid speed or source range.
+        p.validate()?;
+        Ok(created)
+    }
+
+    /// Only independent field assignments may run before final validation.
+    /// None reads clip durations or changes the structure of the timeline.
+    pub(super) fn apply_review_field(self, p: &mut Project, relative: bool) -> Result<()> {
+        ensure!(
+            matches!(self, Self::Grade { .. })
+                || (!relative
+                    && matches!(
+                        self,
+                        Self::Trim { .. }
+                            | Self::Mix { .. }
+                            | Self::Transform { .. }
+                            | Self::Overlay { layer: None, .. }
+                    )),
+            "Unsupported review field"
+        );
+        self.assign(p, &mut None, relative)?;
+        Ok(())
+    }
+
+    fn assign(
+        self,
+        p: &mut Project,
+        clipboard: &mut Option<Arc<Bundle>>,
+        relative: bool,
+    ) -> Result<Vec<Id>> {
         let mut created = None;
         match self {
             Self::Append {
@@ -499,10 +531,36 @@ impl Edit {
                     if let Some(media) = lut {
                         g.lut = (media != 0).then_some(media);
                     }
-                    assign!(
-                        g, lut_mix, exposure, contrast, saturation, warmth, tint, shadows,
-                        highlights, vignette
-                    );
+                    if relative {
+                        // Adjust every selected shot from its own grade.
+                        macro_rules! nudge {
+                            ($field:ident, $lo:expr, $hi:expr) => {
+                                if let Some(delta) = $field {
+                                    ensure!(
+                                        delta.abs() <= $hi - $lo,
+                                        tr(
+                                            "Fargejusteringen er for stor",
+                                            "Color adjustment out of range"
+                                        )
+                                    );
+                                    g.$field = (g.$field + delta).clamp($lo, $hi);
+                                }
+                            };
+                        }
+                        nudge!(exposure, -3., 3.);
+                        nudge!(contrast, 0., 2.5);
+                        nudge!(saturation, 0., 3.);
+                        nudge!(warmth, -1., 1.);
+                        nudge!(tint, -1., 1.);
+                        nudge!(shadows, -1., 1.);
+                        nudge!(highlights, -1., 1.);
+                        nudge!(vignette, 0., 1.);
+                    } else {
+                        assign!(
+                            g, lut_mix, exposure, contrast, saturation, warmth, tint, shadows,
+                            highlights, vignette
+                        );
+                    }
                     matches += 1;
                 }
                 if matches == 0 {
@@ -517,8 +575,6 @@ impl Edit {
                 assign!(p, aspect, fps_milli, name);
             }
         }
-        // Don't let later time calculations observe an invalid speed or range.
-        p.validate()?;
         Ok(created.into_iter().collect())
     }
 }

@@ -221,7 +221,7 @@ impl Store {
         Ok(doc.snapshot())
     }
 
-    fn checked(&self, expected: u64) -> Result<Document> {
+    fn checked(&self, expected: u64, original: Option<&Project>) -> Result<Document> {
         let doc = self.read()?;
         ensure!(
             doc.revision == expected,
@@ -232,12 +232,30 @@ impl Store {
                 expected
             )
         );
+        // A restore or sync can rewrite a file in place at the same
+        // revision. Compare the edit itself while holding the writer lock.
+        ensure!(
+            original.is_none_or(|p| *p == doc.project),
+            tr(
+                "Prosjektet er endret. Sjekk den nye versjonen før du fortsetter.",
+                "The project changed. Check the new version before continuing."
+            )
+        );
         Ok(doc)
     }
 
     pub fn save(&self, expected: u64, next: Project) -> Result<Snapshot> {
+        self.save_from(expected, None, next)
+    }
+
+    pub(crate) fn save_from(
+        &self,
+        expected: u64,
+        original: Option<&Project>,
+        next: Project,
+    ) -> Result<Snapshot> {
         let _lock = self.lock()?;
-        let mut doc = self.checked(expected)?;
+        let mut doc = self.checked(expected, original)?;
         if next == doc.project {
             return Ok(doc.snapshot());
         }
@@ -257,8 +275,18 @@ impl Store {
         redo: bool,
         check: impl FnOnce(&Project) -> Result<()>,
     ) -> Result<Snapshot> {
+        self.history_from(expected, None, redo, check)
+    }
+
+    pub(crate) fn history_from(
+        &self,
+        expected: u64,
+        original: Option<&Project>,
+        redo: bool,
+        check: impl FnOnce(&Project) -> Result<()>,
+    ) -> Result<Snapshot> {
         let _lock = self.lock()?;
-        let mut doc = self.checked(expected)?;
+        let mut doc = self.checked(expected, original)?;
         let (from, to) = if redo {
             (&mut doc.redo, &mut doc.undo)
         } else {
@@ -304,6 +332,42 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guarded_review_and_undo_preserve_a_same_revision_restore() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("project.fjord");
+        let store = Store::new(&path)?;
+        let base = store.create(Project::new("Original"))?;
+        let saved =
+            store.save_from(base.revision, Some(&base.project), Project::new("Reviewed"))?;
+        let mut replaced: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        replaced["project"]["name"] = serde_json::json!("Restored");
+        std::fs::write(&path, serde_json::to_vec(&replaced)?)?;
+        let external = store.load()?;
+        assert_eq!(external.inode, saved.inode);
+        assert_eq!(external.revision, saved.revision);
+        assert!(
+            store
+                .save_from(saved.revision, Some(&saved.project), Project::new("Late"))
+                .is_err()
+        );
+        assert!(
+            store
+                .history_from(saved.revision, Some(&saved.project), false, |_| Ok(()))
+                .is_err()
+        );
+        assert_eq!(store.load()?.project.name, "Restored");
+        let undo =
+            store.history_from(
+                external.revision,
+                Some(&external.project),
+                false,
+                |_| Ok(()),
+            )?;
+        assert_eq!(undo.project, base.project);
+        Ok(())
+    }
 
     #[test]
     fn legacy_history_migrates_on_edit_and_survives_reopen() -> Result<()> {

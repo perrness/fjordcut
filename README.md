@@ -4,6 +4,8 @@ A local video editor for Apple Silicon Macs. Cut a trip by hand, ask Codex or Cl
 
 **[Latest download and release notes](https://github.com/perrness/fjordcut/releases/latest)** · [Manual](docs/Manual-en.md) · [Shortcuts](docs/Manual-en.md#shortcuts) · [Norwegian manual](docs/Manual-no.md)
 
+> **On `main`** — [Build from source](docs/Development.md#local-build) to use **Connect**, **Copy listening prompt** and **Process comments**. The app ZIP for 0.1.5 or 0.1.6 uses the earlier [MCP setup](https://github.com/perrness/fjordcut/blob/v0.1.5/docs/MCP.md).
+
 ![Fjordcut showing the library, a travel film in the viewer, color adjustments and a five-track timeline](docs/editor.png)
 
 ## Install and open
@@ -77,7 +79,9 @@ The project uses Rec.709 SDR. HEVC Main 10 offers 10-bit output. HDR mastering a
 
 ## Edit with Codex or Claude Code
 
-Fjordcut includes a local [MCP server](docs/MCP.md#mcp-reference). For optional agent editing, open **MCP**, select the trip folder and copy the setup command for your client. Review and run it once in Terminal, then start a new client session. The client launches the server on demand over standard input and output. There is no separate server to run by hand.
+Open **MCP**, choose a folder that contains your project and media and click **Connect** beside **Codex** or **Claude Code**. Open that folder in a new local session in your client. Approve the folder and Fjordcut if prompted. The client starts the [MCP server](docs/MCP.md#mcp-reference) automatically. No Terminal commands are needed.
+
+**Configured** means the folder contains the setup file. **Active session** means a client has started the server. **Disconnect** removes the entry for future sessions. Close any running sessions in your client as well. Settings are local to the folder and include absolute paths, so check them before sharing it.
 
 Choose a target duration, pace and look. Use **Copy edit brief** or try a request like this.
 
@@ -85,13 +89,27 @@ Choose a target duration, pace and look. Use **Copy edit brief** or try a reques
 
 Fjordcut scans samples locally. An agent can inspect selected moments, plan chapters, preview a storyboard and apply the plan by ID. This keeps most frame data and edit lists out of the conversation. Sampling can miss an important moment, and subject labels can be wrong. Review the pacing, dialogue and music before exporting.
 
-### Leave feedback on a frame
+### Give live feedback to Claude Code or Codex
 
-![An English feedback panel with a pin on a frame, the source time and a request to extend the shot](docs/feedback.png)
+1. With the film open, click **MCP → Copy listening prompt**. You can also find it under **⇧R**. Paste it once into your connected session. The prompt identifies your project and asks the agent to handle both existing and new requests.
+2. Look for **MCP listening** in the toolbar. Right-click the viewer, type “hold this shot a little longer” and press **⌘Enter**. Keep watching. The agent can edit the shot and reply in the same thread. Use **⇧R** to read the reply or follow up.
+3. Stop the request in your client when you finish. Listening uses saved text comments. It never turns on your microphone.
 
-Right-click in the viewer, type **“Hold this shot a little longer”** and press **⌘Enter**. Use **I** and **O** before **R** for a range. **⇧R** opens the threads.
+The indicator appears while the agent is waiting for a comment. It can disappear while the agent works or needs approval. If it stays off, check the client. Your comments stay in the project even if the session ends. [See the listening prompt and troubleshooting steps](docs/MCP.md#listen-while-you-watch).
 
-Ask your active agent to check `get_feedback` while you review the cut. It can wait up to 45 seconds per call, read the pin and source timing, adjust the clip and reply in one undoable step. If the agent is offline, comments stay in the project. A pin identifies a location. Color changes apply to the selected clip or layer.
+![MCP listening while the editor marks a frame and asks for a longer shot](docs/feedback.png)
+
+### Review the cut in one pass
+
+1. Right-click the picture, write “hold this shot a little longer” and press **⌘Enter**. Keep watching and leave more comments. For a range, press **I**, **O**, then **R**.
+2. Open the speech bubble or press **⇧R**. Pick **Codex** or **Claude Code** and click **Process 3 comments**. The count follows your open threads. This starts your local client for a single review.
+3. Read the replies in the same threads. **⌘Z** undoes the entire round. **⇧⌘Z** restores it.
+
+![Reviewing three open comments together in Fjordcut](docs/review.png)
+
+This button runs your signed-in local client directly. You can use it without a listening session or an MCP setup file. It sends comment text and clip settings. Enable **Include a contact sheet** for small marked stills. Keep the film unchanged while it runs. Cancelling, an invalid reply or a conflicting edit leaves your requests open.
+
+Quick review adjusts timing, color, framing, audio levels, titles and overlays on the marked items. A pin identifies the subject. Grading applies to the clip or layer. For a new cut, media search or export, ask the connected client to use the full set of MCP tools.
 
 Use a dedicated folder for each project. Your client may share text, file names, frames and audio excerpts with its provider. Its privacy settings, account requirements and fees apply. See the [agent guide](docs/MCP.md#mcp-reference).
 

@@ -132,8 +132,15 @@ pub(crate) fn native_probe(path: &Path, still: bool) -> Result<Value> {
 }
 
 fn resolved(m: &Media) -> Result<PathBuf> {
+    resolve_with_progress(m, None)
+}
+
+fn resolve_with_progress(m: &Media, progress: Option<&Progress>) -> Result<PathBuf> {
+    if let Some(progress) = progress {
+        progress.check()?;
+    }
     if m.prepared {
-        formats::prepare(&m.path)
+        formats::prepare_with_progress(&m.path, progress)
     } else {
         Ok(m.path.clone())
     }
@@ -266,15 +273,20 @@ pub(crate) fn envelope(m: &Media) -> Result<Vec<f32>> {
 }
 
 /// Stream the source at the same 48 kHz stereo s16le clock as the editor.
-/// The pipe bounds memory even for a long track. Closing the reader early
-/// also releases a blocked writer on cancellation or a failed analysis.
+/// Keep memory bounded. The native decoder owns a duplicate writer until
+/// AVFoundation returns. Shutting down the local stream below still wakes
+/// the analysis reader immediately on cancellation or a decoder timeout.
 pub(crate) fn read_audio<T>(
     m: &Media,
     range: Range<Ms>,
     progress: &Progress,
-    consume: impl FnOnce(std::io::PipeReader) -> Result<T>,
+    consume: impl FnOnce(std::os::unix::net::UnixStream) -> Result<T>,
 ) -> Result<T> {
-    use std::{io::pipe, os::fd::AsRawFd, thread};
+    use std::{
+        net::Shutdown,
+        os::{fd::AsRawFd, unix::net::UnixStream},
+        thread,
+    };
     ensure!(
         m.has_audio && range.start >= 0 && !range.is_empty() && range.end <= m.duration_ms,
         "Invalid audio range"
@@ -284,16 +296,18 @@ pub(crate) fn read_audio<T>(
     } else {
         m.path.clone()
     };
-    let (reader, writer) = pipe()?;
+    let (reader, writer) = UnixStream::pair()?;
     thread::scope(|scope| {
         let decode = thread::Builder::new().spawn_scoped(scope, move || {
-            Scene::source_pcm(
+            let decoded = Scene::source_pcm(
                 &path,
                 writer.as_raw_fd(),
                 range.start,
                 range.end - range.start,
                 progress,
-            )
+            );
+            let _ = writer.shutdown(Shutdown::Write);
+            decoded
         })?;
         let result = consume(reader);
         decode
@@ -362,7 +376,7 @@ fn overlays(
     bypass: bool,
     grades: &mut Vec<Grade>,
     tables: &mut Vec<Table>,
-    locate: fn(&Media) -> Result<PathBuf>,
+    locate: impl Fn(&Media) -> Result<PathBuf>,
 ) -> Result<Vec<Value>> {
     let end = p.duration();
     let mut overlays = vec![];
@@ -435,7 +449,7 @@ fn plan_with(
     p: &Project,
     height: u32,
     bypass: bool,
-    locate: fn(&Media) -> Result<PathBuf>,
+    locate: impl Fn(&Media) -> Result<PathBuf>,
 ) -> Result<(Value, Vec<Table>)> {
     p.validate()?;
     ensure!(
@@ -703,6 +717,13 @@ impl Scene {
         Self::build(None, p.duration(), plan, &tables)
     }
 
+    pub(crate) fn review_preview(p: &Project, progress: &Progress) -> Result<Self> {
+        let (plan, tables) =
+            plan_with(p, 360, false, |m| resolve_with_progress(m, Some(progress)))?;
+        progress.check()?;
+        Self::build(None, p.duration(), plan, &tables)
+    }
+
     // AVPlayer plays rate changes directly. Only an offline reader needs
     // temporary uncompressed camera audio. Keep this work off the UI path.
     fn offline(
@@ -713,7 +734,9 @@ impl Scene {
         window: std::ops::Range<Ms>,
         progress: &Progress,
     ) -> Result<Self> {
-        let (mut plan, tables) = plan(p, height, bypass)?;
+        let (mut plan, tables) = plan_with(p, height, bypass, |m| {
+            resolve_with_progress(m, Some(progress))
+        })?;
         let audio = plan["audio"].as_array_mut().context("Missing audio plan")?;
         audio.retain(|a| in_window(a, &window));
         Self::retime(audio, folder, window, progress)?;

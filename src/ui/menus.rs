@@ -286,7 +286,8 @@ impl Editor {
     pub(super) fn update_menus(&mut self, ctx: &Context) {
         let typing = ctx.wants_keyboard_input();
         let mut flags = if typing { TEXT } else { 0 };
-        if !typing && self.dialog.is_none() && !egui::Popup::is_any_open(ctx) {
+        let idle = !typing && !egui::Popup::is_any_open(ctx);
+        if idle && self.dialog.is_none() {
             if !self.importing {
                 flags |= IDLE;
             }
@@ -311,6 +312,8 @@ impl Editor {
                     flags |= REDO;
                 }
             }
+        } else if idle && let Some(round) = self.review_round() {
+            flags |= if round.undone { REDO } else { UNDO };
         }
         let state = (self.prefs.english, flags);
         if self.menu_state == Some(state) {

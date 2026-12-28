@@ -31,10 +31,25 @@ pub(super) struct Get {
     limit: Option<usize>,
     frame: Option<bool>,
     wait_ms: Option<u32>,
+    /// Only open requests whose latest message is from the editor. Applies to waiting and paging.
+    editor_only: Option<bool>,
 }
 
 impl Get {
+    fn matches(&self, note: &Note) -> bool {
+        if self.editor_only == Some(true) {
+            super::review::is_request(note)
+        } else {
+            note.status == self.status.unwrap_or(Status::Open)
+        }
+    }
+
     fn validate(&self) -> Result<()> {
+        ensure!(
+            self.editor_only != Some(true)
+                || (self.id.is_none() && self.status.is_none_or(|s| s == Status::Open)),
+            "Use editor_only on open requests"
+        );
         ensure!(
             self.wait_ms.unwrap_or(0) <= 45000,
             "wait_ms must be 0–45000"
@@ -65,7 +80,7 @@ impl Get {
     }
 }
 
-fn summary(p: &Project, n: &Note, full: bool) -> Result<Value> {
+pub(super) fn summary(p: &Project, n: &Note, full: bool) -> Result<Value> {
     let t = &n.target;
     let a = t.first;
     let mut row = json!({"id":n.id,"scope":t.scope,"track":a.track,"item_id":a.item_id});
@@ -75,6 +90,7 @@ fn summary(p: &Project, n: &Note, full: bool) -> Result<Value> {
     } else {
         let last = n.messages.last().context("No message")?;
         row["text"] = json!(last.text);
+        row["agent"] = json!(last.agent);
         if n.messages.len() > 1 {
             row["turns"] = json!(n.messages.len());
         }
@@ -121,7 +137,21 @@ fn summary(p: &Project, n: &Note, full: bool) -> Result<Value> {
     if let Some(m) = a.media {
         let (input, out, speed) = match a.track {
             Track::Video => {
-                let c = p.clips.iter().find(|c| c.id == a.item_id).context("Clip")?;
+                let i = p
+                    .clips
+                    .iter()
+                    .position(|c| c.id == a.item_id)
+                    .context("Clip")?;
+                let c = &p.clips[i];
+                if i > 0 && p.clips[i - 1].media == m {
+                    let prev = &p.clips[i - 1];
+                    row["prev_in_ms"] = json!(prev.in_ms);
+                    row["prev_out_ms"] = json!(prev.out_ms);
+                }
+                if let Some(next) = p.clips.get(i + 1).filter(|s| s.media == m) {
+                    row["next_in_ms"] = json!(next.in_ms);
+                    row["next_out_ms"] = json!(next.out_ms);
+                }
                 (c.in_ms, c.out_ms, c.speed)
             }
             Track::Sound => {
@@ -144,7 +174,11 @@ fn summary(p: &Project, n: &Note, full: bool) -> Result<Value> {
         };
         row["in_ms"] = json!(input);
         row["out_ms"] = json!(out);
-        row["source_end_ms"] = json!(p.media(m)?.duration_ms);
+        let source = p.media(m)?;
+        row["source_end_ms"] = json!(source.duration_ms);
+        if matches!(a.track, Track::Video | Track::Layer) {
+            row["has_audio"] = json!(source.has_audio);
+        }
         if speed != 1. {
             row["speed"] = json!(speed);
         }
@@ -168,11 +202,10 @@ fn page(s: &Snapshot, args: &Get) -> Result<Value> {
             json!({"revision":s.revision,"uri":uri(&args.project),"note":summary(p,n,true)?}),
         );
     }
-    let status = args.status.unwrap_or(Status::Open);
     let matching = p
         .feedback
         .iter()
-        .filter(|n| n.status == status)
+        .filter(|n| args.matches(n))
         .collect::<Vec<_>>();
     let start = args.offset.unwrap_or(0);
     ensure!(start <= matching.len(), "Invalid offset");
@@ -188,6 +221,30 @@ fn page(s: &Snapshot, args: &Get) -> Result<Value> {
     Ok(result)
 }
 
+pub(super) fn marked_frame(scene: &Scene, note: &Value, at: crate::model::Ms) -> Result<String> {
+    let mut rgb = media::decode(&scene.frame(at)?)?;
+    if let Some(coords) = note["pin"].as_array() {
+        let x = (coords[0].as_f64().unwrap_or(0.) * f64::from(rgb.width() - 1)).round() as i32;
+        let y = (coords[1].as_f64().unwrap_or(0.) * f64::from(rgb.height() - 1)).round() as i32;
+        // Ring only. The referenced pixel remains visible.
+        for i in -11i32..=11 {
+            for j in -11i32..=11 {
+                let d = i * i + j * j;
+                if (36..=110).contains(&d)
+                    && let Some(px) = rgb.get_pixel_mut_checked((x + i) as u32, (y + j) as u32)
+                {
+                    *px = image::Rgb(if (50..=88).contains(&d) {
+                        [255, 189, 46]
+                    } else {
+                        [10, 12, 16]
+                    });
+                }
+            }
+        }
+    }
+    footage::jpeg(&rgb)
+}
+
 fn output(s: &Snapshot, args: &Get) -> Result<Vec<Value>> {
     let data = page(s, args)?;
     let mut parts = Vec::new();
@@ -195,30 +252,7 @@ fn output(s: &Snapshot, args: &Get) -> Result<Vec<Value>> {
         let note = &data["note"];
         if let Some(at) = note["at_ms"].as_i64() {
             let scene = Scene::new(&s.project, 360, false)?;
-            let mut rgb = media::decode(&scene.frame(at)?)?;
-            if let Some(coords) = note["pin"].as_array() {
-                let x =
-                    (coords[0].as_f64().unwrap_or(0.) * f64::from(rgb.width() - 1)).round() as i32;
-                let y =
-                    (coords[1].as_f64().unwrap_or(0.) * f64::from(rgb.height() - 1)).round() as i32;
-                // Ring only. The referenced pixel remains visible.
-                for i in -11i32..=11 {
-                    for j in -11i32..=11 {
-                        let d = i * i + j * j;
-                        if (36..=110).contains(&d)
-                            && let Some(px) =
-                                rgb.get_pixel_mut_checked((x + i) as u32, (y + j) as u32)
-                        {
-                            *px = image::Rgb(if (50..=88).contains(&d) {
-                                [255, 189, 46]
-                            } else {
-                                [10, 12, 16]
-                            });
-                        }
-                    }
-                }
-            }
-            parts.push(json!({"type":"image","mimeType":"image/jpeg","data":footage::jpeg(&rgb)?}));
+            parts.push(json!({"type":"image","mimeType":"image/jpeg","data":marked_frame(&scene,note,at)?}));
         }
     }
     parts.insert(0, text(data));
@@ -271,7 +305,7 @@ impl Server {
         args.validate()?;
         let s = self.read(&args.project)?;
         let delay = args.wait_ms.unwrap_or(0);
-        if delay == 0 || s.project.feedback.iter().any(|n| n.status == Status::Open) {
+        if delay == 0 || s.project.feedback.iter().any(|n| args.matches(n)) {
             return output(&s, &args).map(Some);
         }
         ensure!(
@@ -350,7 +384,7 @@ impl Server {
                 }
                 let s = self.read(&w.args.project)?;
                 w.inode = s.inode;
-                if !expired && !s.project.feedback.iter().any(|n| n.status == Status::Open) {
+                if !expired && !s.project.feedback.iter().any(|n| w.args.matches(n)) {
                     return Ok(None);
                 }
                 output(&s, &w.args).map(Some)
