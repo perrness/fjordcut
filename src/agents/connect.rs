@@ -23,9 +23,19 @@ pub(crate) enum Link {
 // Never follow or run the command that was read from the project folder.
 fn existing(command: &str, dir: &str, exe: &str, args: &[&str]) -> Result<Link> {
     ensure!(
-        args.len() == 3 && args[..2] == ["mcp", "--root"] && Path::new(args[2]).is_absolute(),
+        args.len() == 3 && args[..2] == ["mcp", "--root"],
         conflict()
     );
+    // A Mac project may include both client settings. Recognize the old
+    // bundle and folder together, without resolving either path on Windows.
+    #[cfg(windows)]
+    if exe.ends_with(".app/Contents/MacOS/fjordcut")
+        && files::mac_reference(Path::new(exe))
+        && files::mac_reference(Path::new(args[2]))
+    {
+        return Ok(Link::Moved);
+    }
+    ensure!(Path::new(args[2]).is_absolute(), conflict());
     if exe == command && args[2] == dir {
         return Ok(Link::Ready);
     }
@@ -292,12 +302,14 @@ fn claude(
             .map(Value::as_str)
             .collect::<Option<Vec<_>>>()
             .context(conflict())?;
-        existing(
-            command,
-            dir,
-            v["command"].as_str().context(conflict())?,
-            &argv,
-        )?
+        // Claude expands environment variables. Fjordcut only writes
+        // literal paths, so keep a templated entry under the user's control.
+        let old = v["command"].as_str().context(conflict())?;
+        ensure!(
+            !old.contains("${") && argv.iter().all(|arg| !arg.contains("${")),
+            conflict()
+        );
+        existing(command, dir, old, &argv)?
     } else {
         Link::Missing
     };
@@ -369,6 +381,62 @@ mod tests {
             fs::write(&file, &foreign)?;
             assert!(client.configure(&moved, true).is_err());
             assert_eq!(fs::read_to_string(file)?, foreign);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copied_mac_registration_can_be_repaired_on_windows() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::create_dir(root.join(".codex"))?;
+        let app = "/Applications/Fjordcut.app/Contents/MacOS/fjordcut";
+        let folder = "/Volumes/Film/Sjøen";
+        for agent in Agent::ALL {
+            let file = root.join(agent.config());
+            let (_, config) = match agent {
+                Agent::Codex => codex(
+                    "[mcp_servers.other]\ncommand='stay'\n",
+                    app,
+                    folder,
+                    Some(true),
+                )?,
+                Agent::Claude => claude(
+                    r#"{"mcpServers":{"other":{"command":"stay"}}}"#,
+                    app,
+                    folder,
+                    Some(true),
+                )?,
+            };
+            let old = config.unwrap();
+            fs::write(&file, &old)?;
+            assert_eq!(agent.link(root)?, Link::Moved);
+            assert_eq!(fs::read_to_string(&file)?, old);
+            agent.configure(root, true)?;
+            assert_eq!(agent.link(root)?, Link::Ready);
+            let updated = fs::read_to_string(&file)?;
+            assert!(updated.contains("other") && updated.contains("stay"));
+            assert!(!updated.contains(app) && !updated.contains(folder));
+
+            let mut foreign_entries = vec![
+                old.replace(app, "/usr/local/bin/fjordcut"),
+                old.replace(folder, "/Volumes/../Elsewhere"),
+                old.replace(folder, "C:/Projects"),
+                old.replace("FJORDCUT_CLIENT", "CUSTOM_SETTING"),
+            ];
+            if agent == Agent::Claude {
+                foreign_entries.extend([
+                    old.replace("/Applications/", "/Users/${USER}/Applications/"),
+                    old.replace(folder, "/Users/${USER}/Film"),
+                ]);
+            }
+            for foreign in foreign_entries {
+                fs::write(&file, &foreign)?;
+                assert!(agent.link(root).is_err());
+                assert!(agent.configure(root, true).is_err());
+                assert_eq!(fs::read_to_string(&file)?, foreign);
+            }
         }
         Ok(())
     }
