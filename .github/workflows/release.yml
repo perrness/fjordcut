@@ -1,0 +1,213 @@
+name: Release Fjordcut
+run-name: Release ${{ inputs.version }} from ${{ github.ref_name }}${{ inputs.dry_run && ' (test only)' || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'New stable version, e.g. 0.2.0'
+        required: true
+        type: string
+      dry_run:
+        description: 'Test the build only. Skip production signing and publishing.'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fjordcut-stable-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      JOBS: '3'
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+      windows: ${{ steps.plan.outputs.windows }}
+      packages: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the version and the previous Sparkle build
+        id: plan
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release.py plan "$VERSION"
+      - name: Prepare the release checkout
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          BUILD: ${{ steps.plan.outputs.build }}
+          WINDOWS: ${{ steps.plan.outputs.windows }}
+        run: |
+          python3 scripts/release.py stamp "$VERSION" "$BUILD"
+          if [[ "$WINDOWS" == true ]]; then
+            scripts/setup-release-tools.sh --windows
+          else
+            echo "::notice::No Windows port on main yet. Building macOS only."
+            scripts/setup-release-tools.sh
+          fi
+      - name: Check the stamped sources
+        run: |
+          python3 tests/test_release.py
+          sparkle="$(scripts/setup-sparkle.sh)"
+          python3 tests/release_signing.py "$sparkle"
+          export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
+          cargo fetch --locked --target aarch64-apple-darwin
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --release --locked
+      - name: Build and verify the Apple Silicon bundle and codec sources
+        run: |
+          scripts/build-app.sh
+          scripts/package.sh --prepare
+      - name: Cross-build the portable Windows package from the same sources
+        if: steps.plan.outputs.windows == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          FFMPEG: ${{ github.workspace }}/target/distribute/ffmpeg
+        run: |
+          export PATH="$WINDOWS_BIN:$PATH"
+          cargo fetch --locked --target x86_64-pc-windows-gnullvm
+          scripts/build-windows.sh
+          mv "dist/release/Fjordcut-$VERSION-Windows-x64.zip" \
+             "dist/release/Fjordcut-$VERSION-Windows-codec-sources.tar" dist/candidate/
+      - name: Test the Windows updater under Wine
+        if: steps.plan.outputs.windows == 'true'
+        env:
+          WINEDEBUG: '-all'
+          CC_x86_64_pc_windows_gnullvm: x86_64-w64-mingw32-clang
+          CXX_x86_64_pc_windows_gnullvm: x86_64-w64-mingw32-clang++
+          AR_x86_64_pc_windows_gnullvm: x86_64-w64-mingw32-ar
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUNNER: wine
+        shell: bash
+        run: |
+          export PATH="$WINDOWS_BIN:$PATH"
+          export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=$HOME=/build"
+          cargo test --release --locked --target x86_64-pc-windows-gnullvm --lib \
+            ui::updates::windows:: -- --test-threads=1 | tee "$RUNNER_TEMP/windows-tests.log"
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/windows-tests.log"
+      - name: Transfer only the candidate archives
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ github.run_attempt }}
+          path: dist/candidate/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+
+  windows:
+    needs: build
+    if: needs.build.outputs.windows == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.packages }}
+          merge-multiple: true
+          path: dist/candidate
+      - name: Run the packaged Windows editor, sample project and export
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        shell: python -X utf8 {0}
+        run: |
+          import os, subprocess, sys, zipfile
+          from pathlib import Path
+          version = os.environ["VERSION"]
+          with zipfile.ZipFile(f"dist/candidate/Fjordcut-{version}-Windows-x64.zip") as archive:
+              archive.extractall("dist")
+          app = Path("dist/Fjordcut/Fjordcut.exe").resolve()
+          actual = subprocess.check_output([app, "--version"], text=True, timeout=60).strip()
+          if actual != f"Fjordcut {version}":
+              sys.exit(f"Wrong Windows version: {actual}")
+          os.environ["FFMPEG"] = str(app.parent / "bin/ffmpeg.exe")
+          subprocess.run([sys.executable, "-X", "utf8", "tests/example.py", app, os.environ["RUNNER_TEMP"]], check=True)
+
+  sign:
+    needs: [build, windows]
+    if: >-
+      !cancelled() && !inputs.dry_run && github.ref == 'refs/heads/main' &&
+      github.repository == 'perrness/fjordcut' && needs.build.result == 'success' &&
+      (needs.windows.result == 'success' ||
+       (needs.build.outputs.windows == 'false' && needs.windows.result == 'skipped'))
+    runs-on: macos-26
+    timeout-minutes: 20
+    environment: release
+    outputs:
+      metadata: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.packages }}
+          merge-multiple: true
+          path: dist/release
+      - name: Verify the Sparkle tools and reproduce the expected bundle metadata
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD: ${{ needs.build.outputs.build }}
+        run: |
+          python3 scripts/release.py stamp "$VERSION" "$BUILD"
+          sparkle="$(scripts/setup-sparkle.sh)"
+          echo "SPARKLE_DIR=$sparkle" >> "$GITHUB_ENV"
+      - name: Sign and verify in-app updates
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          WINDOWS: ${{ needs.build.outputs.windows }}
+        run: |
+          args=()
+          if [[ "$WINDOWS" == true ]]; then args+=(--windows); fi
+          python3 scripts/sign_release.py "${args[@]}" "$SPARKLE_DIR" dist/release assets/Info.plist
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures-${{ github.run_attempt }}
+          path: |
+            dist/release/appcast.xml
+            dist/release/*-Windows-x64.json
+            dist/release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    needs: [build, sign]
+    if: >-
+      !cancelled() && !inputs.dry_run && github.ref == 'refs/heads/main' &&
+      github.repository == 'perrness/fjordcut' && needs.sign.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.packages }},${{ needs.sign.outputs.metadata }}
+          merge-multiple: true
+          path: dist/release
+      - name: Upload a draft, verify every GitHub asset and publish as latest
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD: ${{ needs.build.outputs.build }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release.py publish "$VERSION" "$BUILD"

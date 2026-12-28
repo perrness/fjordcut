@@ -1,8 +1,8 @@
 # Fjordcut for Apple Silicon
 
-[Download the Apple Silicon app](https://github.com/perrness/fjordcut/releases/download/v0.1.6/Fjordcut-0.1.6-macOS-arm64.zip) · [Full manual and shortcuts](Manual-en.md) · [Agent guide](MCP.md#mcp-reference) · [Build locally](Development.md)
+[Download the Apple Silicon app](https://github.com/perrness/fjordcut/releases/latest) · [Full manual and shortcuts](Manual-en.md) · [Agent guide](MCP.md#mcp-reference) · [Build locally](Development.md)
 
-Download just the ZIP for Apple Silicon and macOS 13 or later. Unzip it, move **Fjordcut** to **Applications** and open it there. Quit any older copy before replacing it. No account is required by the editor. Keep a copy of important projects and original media.
+For Apple Silicon and macOS 13 or later, choose the file ending in `-macOS-arm64.zip` under **Assets**. Unzip it, move **Fjordcut** to **Applications** and open it there. Quit any older copy before replacing it. No account is required by the editor. Keep a copy of important projects and original media.
 
 The app has a local ad hoc signature and no Apple Developer ID or notarization. If macOS cannot verify the developer, only proceed if you trust the download. After trying to open it, use **System Settings → Privacy & Security → Open Anyway** if offered. If macOS says the app is damaged, stop and get a fresh copy from [GitHub Releases](https://github.com/perrness/fjordcut/releases/latest). See [Apple's guidance](https://support.apple.com/en-us/102445).
 

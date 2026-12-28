@@ -33,13 +33,13 @@ The desktop checks the latest stable GitHub release for both the matching Apple 
 
 Run `scripts/test-updates.sh` in a logged-in Mac session to exercise the native updater. The test uses disposable app bundles, a loopback server and a temporary signing key. It checks signature failures, a mismatched download, cancellation, saving before restart, actual replacement, relaunch and installation on quit.
 
-## Packaging
+## Releases and local packaging
 
-For each release, bump the package version, CFBundleShortVersionString and the integer CFBundleVersion. Sparkle compares build numbers. Keep the update signing key in the publisher's login Keychain under the Sparkle account `no.fjordcut.editor`. Retain access to this key for future releases. Replacing it would break updates for installed copies. The Sparkle key is independent of Apple Developer ID and notarization.
+Merge completed changes into `main` and use the [manual GitHub Actions workflow](Releases.md) to release them together. It sets the package version, CFBundleShortVersionString and the increasing CFBundleVersion on the runner. Keep the original key in the publisher's login Keychain under the Sparkle account `no.fjordcut.editor`. Replacing it would break updates for installed copies. The Sparkle key is independent of Apple Developer ID and notarization.
 
 After local verification, run scripts/package.sh on the publishing Mac. The script checks the public key against the Keychain, verifies the complete app before packing and after extraction, assembles the corresponding codec source and compares the unpacked tree. It then signs and verifies the ZIP and appcast. It keeps SHA256SUMS.txt in dist/release for the maintainer and never publishes anything.
 
-Upload the Mac ZIP, matching codec source tar and signed appcast.xml from dist/release to the same draft release tagged `v<version>`. Keep all three filenames and the bytes of the signed files unchanged. Mark it as the latest stable release only when all three assets are available. The app reads the feed from `https://github.com/perrness/fjordcut/releases/latest/download/appcast.xml`. Only the ZIP is needed for a manual installation.
+The Mac app reads the feed from `https://github.com/perrness/fjordcut/releases/latest/download/appcast.xml`. Keep the signed files and their names unchanged. Only the ZIP is needed for a manual installation.
 
 Before publishing, extract a fresh copy and run the checks below on it. A missing or invalid resource seal blocks a release. Gatekeeper policy is a separate check. Expect macOS to flag the lack of notarization on an ad hoc build. Test the downloaded ZIP on a separate Mac when possible. Do not remove the download quarantine or change global security settings.
 
