@@ -17,6 +17,7 @@ mod smoke;
 mod style;
 mod timeline;
 mod transport;
+mod updates;
 mod workers;
 mod workspace;
 
@@ -72,6 +73,7 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
 enum Dialog {
     Export,
     Help,
+    Updates,
     Connect,
     Project,
     Versions,
@@ -95,6 +97,7 @@ struct Editor {
     menu_state: Option<(bool, u64)>,
     player: Player,
     workers: Workers,
+    updates: updates::Updates,
     p: Project,
     store: Option<Store>,
     revision: u64,
@@ -168,6 +171,7 @@ struct Editor {
 #[serde(default)]
 struct Preferences {
     english: bool,
+    automatic_updates: bool,
     grid: bool,
     panes: [f32; 3],
 }
@@ -175,6 +179,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             english: false,
+            automatic_updates: true,
             grid: true,
             panes: [0.; 3],
         }
@@ -232,6 +237,7 @@ impl Editor {
             menu_state: None,
             player: Player::new(cc)?,
             workers: Workers::new(ctx),
+            updates: Default::default(),
             p: Project::new(tr("Uten navn", "Untitled")),
             store: None,
             revision: 0,
@@ -623,6 +629,7 @@ impl Editor {
     fn handle_workers(&mut self) {
         while let Ok(msg) = self.workers.output.try_recv() {
             match msg {
+                Response::Update(result) => self.updates.finish(result),
                 Response::Ready(id, scene) if id == self.workers.current() => {
                     self.loading = false;
                     match scene {
@@ -1172,6 +1179,9 @@ impl Editor {
         }
         self.watch();
         self.handle_workers();
+        if self.prefs.automatic_updates && self.updates.due() {
+            self.updates.start(&self.workers);
+        }
         if self.show_links && self.dialog.is_none() && !self.pointer_busy() {
             self.show_links = false;
             self.show_dialog(Dialog::Links);

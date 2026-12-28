@@ -16,6 +16,14 @@ Start med mellomrom. Stopp rett før noe interessant skjer og trykk Q for å fje
 
 Trykk ⌘E for å lage en film. En MP4-fil med H.264 i 1080p er et praktisk førstevalg. F1 åpner denne håndboken. Tastatursymbolet øverst går rett til hurtigtastene.
 
+### Oppdater Fjordcut
+
+Når en ny versjon er klar, klikker du på Oppdatering tilgjengelig øverst til høyre. Nettleseren laster ned appen fra GitHub. Pakk ut ZIP-filen hvis det trengs, avslutt Fjordcut og erstatt appen i Programmer. Prosjektene dine ligger separat.
+
+Fjordcut ser etter oppdateringer på GitHub ved oppstart og hver tolvte time mens appen er åpen. Hvis sjekken mislykkes, prøver appen igjen etter én time. Ingen prosjektdata sendes.
+
+Velg Fjordcut → Se etter oppdateringer… for å sjekke selv, lese om endringene eller slå av automatisk sjekk.
+
 ## Bibliotek
 
 Trykk ⌘I for å importere flere filer. Velg type under søkefeltet. Søk med ⌘F etter et filnavn eller innholdet i en tittel. Sorter etter navn, varighet, når du importerte eller hvor i filmen et element først er brukt. Pilen snur rekkefølgen. Klippene i filmen blir stående.

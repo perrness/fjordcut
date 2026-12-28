@@ -99,6 +99,7 @@ fn measure(view: View) -> Option<Measurement> {
 }
 
 pub enum Response {
+    Update(Result<Option<super::updates::Update>>),
     Scopes(Box<Measurement>),
     Looks(LookKey, Vec<ColorImage>),
     Ready(u64, Result<Scene>),
@@ -301,6 +302,15 @@ impl Workers {
         thread::spawn(move || {
             let result = super::reconnect::Links::find(&sources, id, path);
             let _ = send.send(Response::Connections(result));
+            repaint.request_repaint();
+        });
+    }
+
+    pub fn check_updates(&self) {
+        let send = self.sender.clone();
+        let repaint = self.ctx.clone();
+        thread::spawn(move || {
+            let _ = send.send(Response::Update(super::updates::check()));
             repaint.request_repaint();
         });
     }

@@ -415,6 +415,10 @@ impl Editor {
             "settings" => self.show_dialog(Dialog::Project),
             "connect" => self.show_dialog(Dialog::Connect),
             "help" => self.open_guide(true),
+            "updates" => {
+                self.show_dialog(Dialog::Updates);
+                self.updates.start(&self.workers);
+            }
             "language" => self.switch_language(),
             _ => (),
         }

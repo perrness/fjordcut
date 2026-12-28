@@ -52,6 +52,7 @@ impl Editor {
             ],
         );
         drag_window(ui, inside(r, 0., 0., r.width(), 64.));
+        self.updates.badge(ui, r.right() - 24., 19.);
         let x = (r.width() * 0.079).round();
         let y = r.height() * (if self.recent.is_empty() { 0.35 } else { 0.24 });
         let size = (r.width() * 0.065).clamp(72., 100.);
@@ -416,22 +417,26 @@ impl Editor {
         ) {
             self.perform(Self::show_versions);
         }
-        let cx = r.center().x;
-        let title = Rect::from_center_size(
-            pos2(cx, 28.),
-            vec2((r.width() - 795.).clamp(180., 365.), 38.),
-        );
+        let export_end = r.right() - 15.;
+        let end = export_end - self.updates.badge(ui, export_end - 142., 12.);
+        let show_saved = r.width() > 1220.;
+        let title_right = end - if show_saved { 428. } else { 348. };
+        let width = (r.width() - 795.).clamp(180., 365.).min(title_right - 379.);
+        let cx = r.center().x.min(title_right - width / 2.);
+        let title = Rect::from_center_size(pos2(cx, 28.), vec2(width, 38.));
         let response = hit(ui, "project", title);
         if response.hovered() {
             ui.painter().rect_filled(title, 6, RAISED);
         }
-        let name_width = ui
+        let full_width = ui
             .painter()
             .layout_no_wrap(self.p.name.clone(), bold(15.), MAIN)
             .size()
-            .x
-            .min(title.width() - 54.);
-        let name = Rect::from_center_size(title.center(), vec2(name_width + 2., 28.));
+            .x;
+        // On a narrow window the caret needs room on the right only.
+        let name_width = (full_width + 2.).min(title.width() - 30.);
+        let name_x = cx.min(title.right() - 25. - name_width / 2.);
+        let name = Rect::from_center_size(pos2(name_x, 28.), vec2(name_width, 28.));
         fit_text(ui, name, &self.p.name, bold(15.), MAIN);
         icon(
             ui,
@@ -441,13 +446,17 @@ impl Editor {
             SUB,
         );
         if response
-            .on_hover_text(tr("Prosjektinnstillinger", "Project settings"))
+            .on_hover_ui(|ui| {
+                if name_width < full_width {
+                    ui.strong(&self.p.name);
+                }
+                ui.label(tr("Prosjektinnstillinger", "Project settings"));
+            })
             .clicked()
         {
             self.show_dialog(Dialog::Project);
         }
-        let end = r.right() - 15.;
-        if r.width() > 1220. {
+        if show_saved {
             let col = if self.dirty { SOFT } else { ACCENT };
             icon(
                 ui,
@@ -522,7 +531,7 @@ impl Editor {
         let enabled = !self.p.clips.is_empty() || self.render.is_some();
         if action(
             ui,
-            at(end - 131., 11., 131., 35.),
+            at(export_end - 131., 11., 131., 35.),
             i::EXPORT,
             &label,
             if enabled { Btn::Primary } else { Btn::Disabled },
@@ -996,6 +1005,7 @@ impl Editor {
         let title = match dialog {
             Dialog::Export => tr("Eksporter film", "Export movie"),
             Dialog::Help => tr("Fjordcut-håndbok", "Fjordcut manual"),
+            Dialog::Updates => tr("Oppdateringer", "Updates"),
             Dialog::Versions => tr("Arbeidsversjoner", "Project versions"),
             Dialog::Markers => tr("Merker og notater", "Markers and notes"),
             Dialog::Feedback => tr("Tilbakemelding", "Feedback"),
@@ -1051,6 +1061,7 @@ impl Editor {
                 ui.add_space(7.);
                 match dialog {
                     Dialog::Help => self.help_modal(ui),
+                    Dialog::Updates => self.updates_modal(ui),
                     Dialog::Project => self.project_modal(ui),
                     Dialog::Versions => self.versions_modal(ui),
                     Dialog::Markers => self.markers_modal(ui),

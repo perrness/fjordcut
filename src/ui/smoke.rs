@@ -51,6 +51,56 @@ impl Editor {
             eprintln!("mode {} step {}", self.test.mode, self.test.input);
             std::process::exit(1);
         }
+        if matches!(self.test.mode.as_str(), "updates" | "updates-manual") {
+            // Capture the egui handoff before the platform can launch a browser.
+            let mut links = vec![];
+            ctx.output_mut(|o| {
+                o.commands.retain(|cmd| {
+                    if let egui::OutputCommand::OpenUrl(link) = cmd {
+                        links.push(link.url.clone());
+                        return false;
+                    }
+                    true
+                });
+            });
+            match self.test.input {
+                0 if self.test.mode == "updates-manual" => {
+                    assert!(!self.prefs.automatic_updates && self.updates.due());
+                    assert!(unsafe { fc_choose_menu(c"updates".as_ptr()) });
+                    self.test.input = 4;
+                }
+                0 if self.updates.available.is_some() => {
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(1050., 680.)));
+                    self.test.input = 1;
+                }
+                3 => {
+                    assert_eq!(
+                        links,
+                        [
+                            "https://github.com/perrness/fjordcut/releases/download/v9.8.7/Fjordcut-9.8.7-macOS-arm64.zip"
+                        ]
+                    );
+                    self.updates.available = None;
+                    assert!(unsafe { fc_choose_menu(c"updates".as_ptr()) });
+                    self.test.input = 4;
+                }
+                4 if !self.updates.checking => {
+                    assert!(self.dialog == Some(Dialog::Updates));
+                    assert!(self.updates.available.is_some());
+                    if self.test.mode == "updates-manual" {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    } else {
+                        self.test.input = 5;
+                    }
+                }
+                7 => {
+                    assert!(!self.prefs.automatic_updates);
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                _ => assert!(links.is_empty()),
+            }
+            return;
+        }
         if self.test.mode == "frames" {
             if self.test.input == 0 && self.shown && self.player.ready() {
                 assert_eq!(
@@ -297,6 +347,7 @@ impl Editor {
 }
 
 unsafe extern "C" {
+    fn fc_choose_menu(verb: *const std::ffi::c_char) -> bool;
     fn fc_test_frames() -> u64;
     fn fc_test_grades() -> u64;
     fn fc_test_seeks() -> u64;
@@ -491,7 +542,7 @@ impl Editor {
     pub(super) fn test_input(&mut self, ctx: &Context, input: &mut egui::RawInput) {
         use egui::{Event, Modifiers, PointerButton, pos2};
         let step = self.test.input;
-        if self.test.mode == "menus" {
+        if matches!(self.test.mode.as_str(), "menus" | "updates-manual") {
             return;
         }
         if step == 0 {
@@ -530,6 +581,27 @@ impl Editor {
                 });
             }
         };
+        if self.test.mode == "updates" {
+            let pos = match step {
+                1 | 2 if (w - 1050.).abs() < 1. => {
+                    pos2(w - if self.store.is_some() { 230. } else { 100. }, 30.)
+                }
+                5 | 6 => {
+                    let panel = ctx.memory(|m| m.area_rect(egui::Id::new("modal"))).unwrap();
+                    panel.left_bottom() + egui::vec2(40., -38.)
+                }
+                _ => return,
+            };
+            // A background Mac window can wait longer than egui's click
+            // timeout between repaints. Send a short click after hovering.
+            pointer(pos.x, pos.y, None);
+            if matches!(step, 2 | 6) {
+                pointer(pos.x, pos.y, Some(true));
+                pointer(pos.x, pos.y, Some(false));
+            }
+            self.test.input += 1;
+            return;
+        }
         if matches!(self.test.mode.as_str(), "review-left" | "review-right") {
             // The original take is one second, played at double speed.
             let left = self.test.mode == "review-left";
@@ -1091,9 +1163,6 @@ impl Editor {
         use egui::OutputCommand;
         // Simulate application-local macOS menu actions. Text field copy
         // commands are inspected before they reach the system pasteboard.
-        unsafe extern "C" {
-            fn fc_choose_menu(verb: *const std::ffi::c_char) -> bool;
-        }
         let choose = |verb: &str| {
             let command = std::ffi::CString::new(verb).unwrap();
             assert!(

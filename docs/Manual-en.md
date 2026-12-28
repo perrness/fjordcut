@@ -16,6 +16,14 @@ Press Space to play. Pause just before the action starts. Press Q to trim away t
 
 Press ⌘E to make a movie. Try 1080p H.264 in an MP4 file for sharing. F1 opens this guide. The keyboard icon takes you straight to the shortcuts.
 
+### Update Fjordcut
+
+When a new version is ready, click Update available at the top right. Your browser downloads the app from GitHub. Unzip it if needed, quit Fjordcut and replace the app in Applications. Your projects are stored separately.
+
+Fjordcut checks GitHub for updates at startup and every 12 hours while the app is open. If a check fails, the app tries again after one hour. It sends no project data.
+
+Choose Fjordcut → Check for Updates… to check manually, read the release notes or turn off automatic checks.
+
 ## Library
 
 Use ⌘I to import more files. Pick a category below the search field. Use ⌘F to find names or words in titles. Sort by name, duration, import order or first appearance in the movie. The arrow reverses the order. Sorting keeps your edit intact.

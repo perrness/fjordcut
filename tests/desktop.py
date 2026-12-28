@@ -79,6 +79,22 @@ def check_controls(exe, root, folder, client, env):
     assert len(audio)==1 and audio[0]["media"]==2 and audio[0]["at_ms"]==450 and audio[0]["out_ms"]==900
 
 
+def check_updates(exe, root, folder, client, env):
+    project = folder/"updates.fjord"
+    client.call("create_project", project=str(project.relative_to(root)), name="A long project name at minimum width")
+    state = folder/"updates"
+    state.mkdir()
+    (state/"release.json").write_text(json.dumps(dict(tag_name="v9.8.7", draft=False, prerelease=False,
+        assets=[dict(name="Fjordcut-9.8.7-macOS-arm64.zip", state="uploaded", size=42)])))
+    config = dict(env, FJORDCUT_SMOKE_MODE="updates", FJORDCUT_SMOKE_DIR=str(state), FJORDCUT_STATE_DIR=str(state))
+    for english, args in [(True, [exe]), (False, [exe, project])]:
+        (state/"preferences.json").write_text(json.dumps(dict(english=english)))
+        subprocess.run(args, env=config, check=True, timeout=40)
+        assert json.loads((state/"preferences.json").read_text())["automatic_updates"] is False
+    subprocess.run([exe], env=dict(config, FJORDCUT_SMOKE_MODE="updates-manual"), check=True, timeout=40)
+    print("Pass: Mac ZIP link at minimum width, saved opt-out and manual check after relaunch.", flush=True)
+
+
 def check_menus(exe, root, folder, client, env):
     project=str((folder/"menu.fjord").relative_to(root))
     client.call("create_project",project=project)
@@ -347,6 +363,8 @@ def run(exe, root, command, count):
             subprocess.run([exe,project],env=dict(env,FJORDCUT_SMOKE_MODE="frames",
                            FJORDCUT_STATE_DIR=str(folder/"frames-state")),check=True,timeout=40)
             assert c.call("get_project",**args,limit=0)["revision"]==3
+        if command in ("updates","all"):
+            check_updates(exe,root,folder,c,env)
         if command in ("menus","all"):
             check_menus(exe,root,folder,c,env)
         if command in ("reconnect","all"):

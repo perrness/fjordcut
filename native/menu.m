@@ -7,6 +7,7 @@ extern void fc_menu_command(const char *command);
 @interface FCMenuTarget : NSObject <NSMenuItemValidation>
 @property(nonatomic, weak) NSWindow *window;
 @property(nonatomic) NSMutableArray<NSMenuItem *> *groups;
+@property(nonatomic) NSMenuItem *updates;
 @property(nonatomic) uint64_t flags;
 @end
 
@@ -63,9 +64,18 @@ void fc_menus(const char *description, uint64_t flags) {
         if (!groups) return;
         for (NSMenuItem *g in menus.groups) [bar removeItem:g];
         [menus.groups removeAllObjects];
+        NSMenu *app = [bar itemAtIndex:0].submenu;
+        if (!menus.updates) {
+            menus.updates = [app insertItemWithTitle:@"" action:@selector(selectCommand:)
+                keyEquivalent:@"" atIndex:MIN(1, app.numberOfItems)];
+            menus.updates.target = menus;
+            menus.updates.representedObject = @"updates";
+            menus.updates.tag = 1; // IDLE in ui/menus.rs
+        }
+        menus.updates.title = FCText("Se etter oppdateringer…","Check for Updates…");
         // Route Quit through windowShouldClose as well. This protects an
         // in-flight export and unsaved work just like the red close button.
-        for (NSMenuItem *item in [bar itemAtIndex:0].submenu.itemArray) {
+        for (NSMenuItem *item in app.itemArray) {
             if (item.action == @selector(terminate:) || [item.representedObject isEqual:@"close"]) {
                 item.title = FCText("Avslutt Fjordcut","Quit Fjordcut");
                 item.target = menus;
@@ -137,7 +147,7 @@ bool fc_choose_menu(const char *verb) {
             charactersIgnoringModifiers:key isARepeat:NO keyCode:0];
         return [NSApp.mainMenu performKeyEquivalent:event];
     }
-    for (NSMenuItem *group in menus.groups) {
+    for (NSMenuItem *group in NSApp.mainMenu.itemArray) {
         NSMenu *list = group.submenu;
         [list update];
         for (NSMenuItem *item in list.itemArray) {
