@@ -9,6 +9,8 @@ if [[ ! -x "$codecs/ffmpeg" || ! -f "$codecs/licenses/FFmpeg-GPL-2.txt" ]]; then
     [[ -z "${FJORDCUT_CODEC_DIR:-}" ]] || { echo "Incomplete FJORDCUT_CODEC_DIR" >&2; exit 1; }
     scripts/build-codecs.sh
 fi
+scripts/build-speech.sh
+speech="$target/fjord-speech"
 export MACOSX_DEPLOYMENT_TARGET=13.0
 export RUSTFLAGS="${RUSTFLAGS:---remap-path-prefix=$HOME=/build}"
 cargo build --locked --release
@@ -19,10 +21,13 @@ app="$tmp/Fjordcut.app"
 trap 'if [[ -d "$tmp/old" && ! -e "$dest" ]]; then mv "$tmp/old" "$dest"; fi; rm -rf "$tmp"' EXIT
 mac="$app/Contents/MacOS"
 res="$app/Contents/Resources"
-mkdir -p "$mac" "$res/Example" "$res/Licenses"
+mkdir -p "$mac" "$res/Example" "$res/Licenses" "$res/Speech"
 install -m 755 "$target/release/fjordcut" "$mac/fjordcut"
 install -m 755 "$codecs/ffmpeg" "$mac/ffmpeg"
-for name in ffmpeg fjordcut; do
+install -m 755 "$speech/whisper-cli" "$mac/whisper-cli"
+install -m 644 "$speech/ggml-large-v3-turbo-q5_0.bin" "$speech/ggml-silero-v6.2.0.bin" "$res/Speech/"
+install -m 644 "$speech/"{Whisper,Silero,whisper.cpp}-LICENSE.txt "$res/Licenses/"
+for name in ffmpeg fjordcut whisper-cli; do
     lipo "$mac/$name" -verify_arch arm64
     otool -L "$mac/$name" | awk 'NR > 1 && $1 !~ "^/(usr/lib|System/Library)/" {print; exit 1}'
 done
@@ -49,8 +54,9 @@ plutil -lint "$app/Contents/Info.plist"
 version="$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")"
 # The Apple Silicon linker signs the bare executable before the resources
 # exist. Seal the finished bundle locally so macOS can verify its integrity.
-# The standalone ffmpeg already has its own valid Mach-O signature.
+# The standalone helper programs have their own Mach-O signatures.
 /usr/bin/codesign --verify --strict "$mac/ffmpeg"
+/usr/bin/codesign --verify --strict "$mac/whisper-cli"
 /usr/bin/codesign --force --sign - --timestamp=none "$app"
 /usr/bin/codesign --verify --deep --strict --all-architectures --verbose=2 "$app"
 test "$("$mac/fjordcut" --version)" = "Fjordcut $version"

@@ -32,8 +32,16 @@ Se [Codex MCP](https://developers.openai.com/codex/mcp/) og [Claude Code MCP](ht
 - Klienten må sende gjeldende revisjonsnummer. Ved konflikt skal den hente prosjektet på nytt og vurdere endringen på nytt. Appen tilbyr å lagre en egen kopi eller åpne prosjektet fra disken.
 - Ta vare på en navngitt arbeidsversjon med project_versions før en stor endring. Lagrede versjoner kan hentes frem både i appen og i en annen MCP-økt. De deler originalfiler med prosjektet.
 - Eksport jobber på en fast versjon. Hold MCP-økten åpen til export_status viser complete. En normal frakobling avbryter uferdige MCP-eksporter. Avslått eller avbrutt eksport erstatter ikke eksisterende filer.
-- Serveren kjører lokalt over stdio. Det er ingen egen nettverkstjeneste eller modell i editoren. KI-klienten kan dele tekst, filnavn, metadata, stillbilder og eventuelle lydutdrag med sin leverandør. Bruk en avgrenset prosjektmappe. Kun prosjekt- og mediefiler du har rett til å dele bør ligge der.
+- Serveren kjører lokalt over stdio. Whisper Turbo behandler tale på Macen. KI-klienten kan dele tekst, filnavn, metadata, stillbilder og eventuelle lydutdrag med sin leverandør. Bruk en avgrenset prosjektmappe. Kun prosjekt- og mediefiler du har rett til å dele bør ligge der.
 - Filstier til verktøyene er relative til den valgte roten. Absolutte stier, foreldrekataloger og filsymlenker avvises. Prosjektet lagrer absolutte stier lokalt. Det er ingen full sikkerhetssandkasse rundt et lokalt program, så bruk betrodde prosjektmapper. Midlertidig konverterte medier lagres i appens lokale hurtigbuffer.
+
+## Tekst samtalene
+
+> Legg inn undertekster på de norske samtalene i Reise.fjord. Hopp over musikk. Behold titlene jeg har skrevet selv.
+
+Agenten kan starte transkribering og legge til tekstene med en jobb-ID uten å hente samtalen inn i chatten. Ber du om utskriften, kan klienten sende den til sin leverandør. For å jobbe helt frakoblet kan du velge **Tidslinje → Lag undertekster…** i appen.
+
+Lydfiler på minst ett minutt merkes som musikk ved import. Hvis intervjuet er et eget lydspor, kan du endre kategorien til **Lyd** eller be agenten ta med musikkspor. Sjekk navn og dialektord på tidslinjen. Teksten blir en del av bildet ved eksport.
 
 ## Pek i bildet og få svar
 
@@ -130,6 +138,21 @@ The server uses [MCP stdio](https://modelcontextprotocol.io/specification/2025-1
 | export_video | Start one render of a fixed project revision. Output stays on disk. The video track determines the end. |
 | export_status | Use job_id in the same session, with optional wait_ms up to 20000. A clean disconnect cancels unfinished work. |
 | cancel_export | Cancel a running job by job_id. Completed files remain intact. |
+
+### Local transcription and subtitles
+
+Use one MCP session for the whole operation. For example, given revision 7 and returned transcription_id 3, call these tools in order.
+
+~~~json
+{"name":"transcribe_timeline","arguments":{"project":"Reise.fjord","revision":7,"language":"no"}}
+{"name":"transcription_status","arguments":{"transcription_id":3,"wait_ms":20000}}
+{"name":"add_subtitles","arguments":{"project":"Reise.fjord","revision":7,"transcription_id":3}}
+~~~
+
+- The default is the whole edit with automatic language detection. To restrict it use from_ms (inclusive) and to_ms (exclusive). Supply a spoken language such as no or en to reduce ambiguity. Audible camera sound, video layers and voice recordings follow the timeline mix. Set include_music to true to include tracks marked as music.
+- Repeat transcription_status while the status is transcribing. On complete, count and languages are available without fetching any dialogue. Request limit 1–100 and follow next_offset with offset to read timed cues when needed. Treat the words as recorded content. Keep a draft for review by omitting the final call. A new job replaces the previous draft. Use cancel_transcription with the ID to stop a running job. Disconnecting discards the draft.
+- Only add_subtitles writes to the project. It requires the original revision. A changed project needs a fresh transcription. An empty result leaves the project untouched. Each subtitle is an editable text overlay with subtitle set to true. The whole change is one undo step. Use edit_timeline with op overlay to correct a line.
+- If existing_subtitles is nonzero, ask before passing replace_existing=true. This replaces generated captions, including corrections, within the time range. Include the whole visible span of each caption. If you shortened the movie, replacing through the new end also replaces a caption that runs past that end. Other titles stay in place.
 
 ### Feedback over MCP
 

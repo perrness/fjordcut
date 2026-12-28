@@ -44,7 +44,8 @@ class Client:
         self.request("initialize", {"protocolVersion": "2025-11-25",
                      "clientInfo": {"name": "local-test", "version": "1.0"}, "capabilities": {}})
         self.request("notifications/initialized", {})
-        assert len(self.request("tools/list", {})["tools"]) == 20
+        # quality.py also opens older releases with a smaller tool list.
+        self.tools = [tool["name"] for tool in self.request("tools/list", {})["tools"]]
         return self
 
     def __exit__(self, *exc):
@@ -94,6 +95,9 @@ def verify(path, size, ten_bit):
 def run(executable, root, output_dir):
     project = str(output_dir / "Reise.fjord")
     with Client(executable, root) as c:
+        assert len(c.tools) == len(set(c.tools)) == 24, c.tools
+        assert {"transcribe_timeline", "transcription_status", "add_subtitles",
+                "cancel_transcription"} <= set(c.tools), c.tools
         source = "Pocket 4K.mp4"
         assert c.call("inspect_media", path=source, times_ms=[200, 1200])["width"] == 3840
         gif = c.request("tools/call", {"name":"inspect_media","arguments":{

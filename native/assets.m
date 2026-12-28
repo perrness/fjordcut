@@ -228,7 +228,7 @@ char *fc_waveform(const char *file, bool rhythm) {
     } @catch (NSException *ex) { return Failure(ex.reason); } }
 }
 
-static CGImageRef TitleImage(NSString *text, NSString *style) CF_RETURNS_RETAINED {
+static CGImageRef TitleImage(NSString *text, NSString *style, CGSize canvas) CF_RETURNS_RETAINED {
     BOOL label = [style isEqualToString:@"label"];
     BOOL postcard = [style isEqualToString:@"postcard"];
     CTFontRef font = CTFontCreateWithName(postcard ? CFSTR("Georgia-Italic") : CFSTR("HelveticaNeue-Bold"), 128, NULL);
@@ -243,8 +243,16 @@ static CGImageRef TitleImage(NSString *text, NSString *style) CF_RETURNS_RETAINE
         [lines addObject:CFBridgingRelease(l)];
     }
     width += 108;
+    // A short reply and a full sentence should have the same type size.
+    // Keep the bar tight around the text and pad with transparent pixels.
+    CGFloat bar = width;
+    if (canvas.width > 0) {
+        CGFloat em = canvas.width > canvas.height ? 27 : canvas.width < canvas.height ? 17 : 22;
+        width = MAX(width, 128 * em);
+    }
     CGFloat height = lines.count * 166.0 + 32;
     CGFloat scale = MIN(2., 4096. / MAX(width,height));
+    if (canvas.width > 0) scale = MIN(scale, MAX(1024., canvas.width * 1.2) / width);
     CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef ctx = CGBitmapContextCreate(NULL, ceil(width*scale), ceil(height*scale), 8, 0, rgb, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
     CGColorSpaceRelease(rgb);
@@ -254,7 +262,7 @@ static CGImageRef TitleImage(NSString *text, NSString *style) CF_RETURNS_RETAINE
     CGContextScaleCTM(ctx,scale,scale);
     if (label) {
         CGContextSetRGBFillColor(ctx,0.035,0.055,0.085,0.78);
-        CGPathRef box = CGPathCreateWithRoundedRect(CGRectMake(0,0,width,height),28,28,NULL);
+        CGPathRef box = CGPathCreateWithRoundedRect(CGRectMake((width-bar)/2,0,bar,height),28,28,NULL);
         CGContextAddPath(ctx,box);
         CGContextFillPath(ctx);
         CGPathRelease(box);
@@ -280,6 +288,7 @@ static CGImageRef TitleImage(NSString *text, NSString *style) CF_RETURNS_RETAINE
     static dispatch_once_t once;
     dispatch_once(&once, ^{ cache = [NSCache new]; cache.totalCostLimit = 192*1024*1024; });
     NSString *path = item[@"path"];
+    CGSize canvas = [item[@"subtitle"] boolValue] ? size : CGSizeZero;
     NSInteger limit = MAX(size.width,size.height);
     NSArray *key;
     if (path) {
@@ -287,7 +296,7 @@ static CGImageRef TitleImage(NSString *text, NSString *style) CF_RETURNS_RETAINE
         if (!attr) return nil;
         key = @[path,attr.fileModificationDate,@(limit)];
     } else {
-        key = @[item[@"text"],item[@"style"]];
+        key = @[item[@"text"],item[@"style"],@(canvas.width),@(canvas.height)];
     }
     FCGraphic *cached = [cache objectForKey:key];
     if (cached) return cached;
@@ -311,7 +320,7 @@ static CGImageRef TitleImage(NSString *text, NSString *style) CF_RETURNS_RETAINE
             CGImageRef image = src ? CGImageSourceCreateThumbnailAtIndex(src,i,(__bridge CFDictionaryRef)@{
                 (id)kCGImageSourceCreateThumbnailFromImageAlways:@YES, (id)kCGImageSourceCreateThumbnailWithTransform:@YES,
                 (id)kCGImageSourceThumbnailMaxPixelSize:@(limit)
-            }) : TitleImage(item[@"text"],item[@"style"]);
+            }) : TitleImage(item[@"text"],item[@"style"],canvas);
             if (!image) {
                 if (src) CFRelease(src);
                 *error = Problem(FCText("Kunne ikke lage grafikk","Could not create graphic"));

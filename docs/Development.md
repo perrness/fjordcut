@@ -19,6 +19,12 @@ The script reuses target/distribute/ffmpeg and target/distribute/licenses. Run s
 
 For a development run, scripts/setup-media.sh prepares target/fjord-media from the same build or a local FJORDCUT_FFMPEG override. Runtime lookup checks this absolute override, a bundled sibling, the development folder, then /opt/homebrew/bin/ffmpeg. The app bundle always uses the release codec build. Keep an override unset when testing the packaged executable.
 
+### Offline speech recognition
+
+scripts/build-app.sh invokes scripts/build-speech.sh. For a Cargo build run the latter once alongside scripts/setup-media.sh. It verifies SHA-256 checksums for whisper.cpp 1.9.6, the Whisper large-v3-turbo Q5_0 model (574 MB), Silero VAD 6.2.0 (0.9 MB) and notices. It builds an arm64 command-line helper with CMake and embedded Metal shaders. The files are cached in target/fjord-speech under the selected Cargo target directory. The app bundles the helper in Contents/MacOS and the models in Contents/Resources/Speech. Run-time transcription works offline.
+
+The editor and MCP share the same transcription job. AVFoundation and FFmpeg mix audible tracks in bounded windows to a private temporary 16 kHz mono WAV. Whisper writes a temporary JSON draft. These files are removed with each window. Only applying the draft stores text in the project. Each caption is a timed text layer, rendered on demand and editable with the usual controls.
+
 ## Packaging
 
 After local verification, run scripts/package.sh. It verifies the complete application with codesign before packing and after extraction, including nested code and sealed resources. It checks the eight upstream source archives, compares FFmpeg with the build, assembles the corresponding source, compares the unpacked tree and runs both executables. It keeps the checksums in dist/release for the maintainer and never publishes anything. Publish the app ZIP and corresponding source tar together. Only the ZIP is needed to install Fjordcut.
@@ -50,6 +56,8 @@ FJORDCUT_BUNDLE="$PWD/dist/Fjordcut.app" UI_TEST=1 RUNS=3 FJORDCUT_BENCH_CLIPS=1
 ~~~
 
 Set FJORDCUT_BENCH_60=1 together with UI_TEST=1 to test separate HEVC Main 10 source files at 60 fps and verify a 4K60 export with a color change at the cut. This mode uses roughly 550 MiB of temporary media at 120 clips, derived from one short synthetic sequence. The default performance test repeats one 30 fps source. Set FJORDCUT_TEST_LUT to the absolute path of a compatible .cube file to include it in the media tests and benchmark.
+
+Set SPEECH_TEST=1 to run the local Norwegian subtitle test. It uses the macOS Nora voice to synthesize two lines and checks the recognized words, timing, music handling, cancellation, undo, stale revisions and the pixels of a decoded export. This test requires the voice to be installed. No microphone or remote client is involved.
 
 For an additional interoperability test, use a local Python environment with the official MCP SDK and jsonschema. Pass SDK_TEST=1 to the media script. The SDK is optional and is never required to use the application or its server.
 

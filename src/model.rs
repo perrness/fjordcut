@@ -379,6 +379,10 @@ pub struct Overlay {
     pub id: Id,
     pub media: Option<Id>,
     pub text: Option<String>,
+    /// Timed speech stays editable as ordinary text. Keep it distinguishable
+    /// from hand-placed titles even after a change to the wording or style.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subtitle: bool,
     pub style: TitleStyle,
     pub at_ms: Ms,
     pub duration_ms: Ms,
@@ -762,6 +766,7 @@ impl Project {
             id,
             media,
             text,
+            subtitle: false,
             style: TitleStyle::Plain,
             at_ms,
             duration_ms,
@@ -1189,6 +1194,10 @@ impl Project {
         }
         for o in &self.overlays {
             unique(o.id)?;
+            ensure!(
+                !o.subtitle || o.text.is_some(),
+                tr("En undertekst må ha tekst", "A subtitle needs text")
+            );
             if let Some(grade) = &o.grade {
                 let src = self.media(o.media.context(tr(
                     "Videolaget mangler en kilde",

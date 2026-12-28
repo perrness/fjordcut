@@ -51,6 +51,40 @@ impl Editor {
             eprintln!("mode {} step {}", self.test.mode, self.test.input);
             std::process::exit(1);
         }
+        if self.test.mode == "subtitles" {
+            match self.test.input {
+                0 if self.shown && self.player.ready() => {
+                    self.test.revision = self.revision;
+                    self.review.range = [Some(0), Some(5_000)];
+                    assert!(unsafe { fc_choose_menu(c"subtitles".as_ptr()) });
+                    self.test.input = 1;
+                }
+                1 | 4 if self.dialog == Some(Dialog::Subtitles) => {
+                    let preview = self.test.input == 4;
+                    if preview && !self.subtitle_preview_ready() {
+                        return;
+                    }
+                    let file = if preview { "draft.png" } else { "speech.png" };
+                    if Self::save_shot(ctx, &folder.join(file)) {
+                        self.test.input += 1;
+                        self.test.shot = false;
+                    } else if !self.test.shot {
+                        self.test.shot = true;
+                        self.test.bench.phase = Instant::now();
+                    } else if self.test.bench.phase.elapsed().as_millis() > 200 {
+                        ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+                        self.test.bench.phase = Instant::now();
+                    }
+                }
+                7 if self.dialog.is_none() => {
+                    assert_eq!(self.revision, self.test.revision + 1);
+                    assert!(self.p.overlays.iter().any(|o| o.subtitle));
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                _ => {}
+            }
+            return;
+        }
         if matches!(self.test.mode.as_str(), "updates" | "updates-manual") {
             // Capture the egui handoff before the platform can launch a browser.
             let mut links = vec![];
@@ -324,25 +358,32 @@ impl Editor {
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             self.test.bench.phase = Instant::now();
         }
+        let file = if movie { "editor.png" } else { "welcome.png" };
+        if Self::save_shot(ctx, &folder.join(file)) {
+            eprintln!("Wrote {file}");
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
+    fn save_shot(ctx: &Context, path: &Path) -> bool {
         if let Some(image) = ctx.input(|i| {
             i.events.iter().find_map(|event| match event {
                 egui::Event::Screenshot { image, .. } => Some(image.clone()),
                 _ => None,
             })
         }) {
-            let file = if movie { "editor.png" } else { "welcome.png" };
             let pixels: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
             image::save_buffer(
-                folder.join(file),
+                path,
                 &pixels,
                 image.width() as u32,
                 image.height() as u32,
                 image::ColorType::Rgba8,
             )
             .unwrap();
-            eprintln!("Wrote {file}");
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return true;
         }
+        false
     }
 }
 
@@ -581,6 +622,20 @@ impl Editor {
                 });
             }
         };
+        if self.test.mode == "subtitles" {
+            if matches!(step, 2 | 3 | 5 | 6) {
+                let panel = ctx.memory(|m| m.area_rect(egui::Id::new("modal"))).unwrap();
+                // Transcribe is last. Add sits one button above Back.
+                let y = panel.bottom() - if step <= 3 { 43. } else { 85. };
+                pointer(panel.center().x, y, None);
+                if matches!(step, 3 | 6) {
+                    pointer(panel.center().x, y, Some(true));
+                    pointer(panel.center().x, y, Some(false));
+                }
+                self.test.input += 1;
+            }
+            return;
+        }
         if self.test.mode == "updates" {
             let pos = match step {
                 1 | 2 if (w - 1050.).abs() < 1. => {

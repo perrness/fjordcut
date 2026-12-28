@@ -68,6 +68,16 @@ M åpner merker og notater. Skriv inn et kort kapittelnavn og trykk Enter. Klikk
 
 Trykk ⌘T for å lage en tittel eller lim inn kort tekst fra Macen på tidslinjen. Endre tekst, stil og varighet i høyre panel. Dra i bildet for å plassere et valgt lag.
 
+### Lag undertekster fra tale
+
+Velg Tidslinje → Lag undertekster… når du har klippet ferdig. For én samtale kan du først merke starten med I og slutten med O. Velg talespråk og trykk Transkriber. Whisper Turbo følger med appen og gjenkjenner tale på Macen uten nett eller konto.
+
+Fjordcut bruker lyden du hører fra video, videolag og lydspor. Spor merket som musikk utelates som standard. Har du et langt intervju i en egen lydfil, kan du ta med musikkspor eller endre kategorien til Lyd i biblioteket.
+
+Se gjennom forslaget og legg til tekstene. Klikk på et tekstlag for å rette navn og dialektord. Dra i kantene for å justere tiden. Tekstene følger tidslinjen og blir en del av bildet ved eksport. Etter nye klipp bør du sjekke tidene igjen. ⌘Z angrer hele innsettingen.
+
+Du kan også be en tilkoblet agent om å «legge inn undertekster på de norske samtalene». Agenten kan bruke resultatet uten å hente selve teksten. Ber du agenten lese teksten, kan klienten sende den til sin leverandør.
+
 ### Bilder og animasjoner
 
 Dra en PNG eller en GIF fra biblioteket til tidslinjen. Velg laget og juster størrelse, gjennomsiktighet og inn- eller uttoning. GIF-en går i sløyfe så lenge laget er synlig. Legg inn video først for å gi filmen varighet.
@@ -116,7 +126,7 @@ Lagre verdiene som en mal i prosjektet. ⌘C og ⌥⌘V kopierer også kamera-LU
 
 ## Agent og svar
 
-Trykk MCP og velg en mappe som inneholder både prosjektet og mediene. Følg oppsettet for din egen Codex- eller Claude Code-klient. Fjordcut starter ingen modell. Det klienten ber om, kan bli sendt til modelltilbyderen.
+Trykk MCP og velg en mappe som inneholder både prosjektet og mediene. Følg oppsettet for din egen Codex- eller Claude Code-klient. Det klienten ber om, kan bli sendt til modelltilbyderen.
 
 ### Bestill en grovklipp
 

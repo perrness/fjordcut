@@ -1004,6 +1004,7 @@ impl Editor {
         let dialog = self.dialog.unwrap();
         let title = match dialog {
             Dialog::Export => tr("Eksporter film", "Export movie"),
+            Dialog::Subtitles => tr("Lag undertekster", "Generate subtitles"),
             Dialog::Help => tr("Fjordcut-håndbok", "Fjordcut manual"),
             Dialog::Updates => tr("Oppdateringer", "Updates"),
             Dialog::Versions => tr("Arbeidsversjoner", "Project versions"),
@@ -1026,7 +1027,7 @@ impl Editor {
             .show(ctx, |ui| {
                 ui.set_width(if dialog == Dialog::Help {
                     754.
-                } else if dialog == Dialog::Feedback {
+                } else if matches!(dialog, Dialog::Feedback | Dialog::Subtitles) {
                     536.
                 } else if matches!(
                     dialog,
@@ -1069,6 +1070,7 @@ impl Editor {
                     Dialog::Links => self.links_modal(ui),
                     Dialog::Connect => self.connect_modal(ui, ctx),
                     Dialog::Export => self.export_modal(ui),
+                    Dialog::Subtitles => self.subtitles_modal(ui),
                     Dialog::Conflict => self.conflict_modal(ui),
                     Dialog::Close => self.close_modal(ui),
                 }

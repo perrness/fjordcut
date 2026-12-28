@@ -171,6 +171,13 @@ fn descriptors() -> CString {
                 ],
                 [tr("Legg til tittel", "Add Title"), "title", "t", MOVIE, 0],
                 [
+                    tr("Lag undertekster…", "Generate Subtitles…"),
+                    "subtitles",
+                    "",
+                    MOVIE,
+                    0
+                ],
+                [
                     tr("Gi tilbakemelding…", "Leave Feedback…"),
                     "feedback",
                     "",
@@ -391,6 +398,7 @@ impl Editor {
             "delete" => key(Key::Delete, none),
             "split" => key(Key::B, cmd),
             "title" => key(Key::T, cmd),
+            "subtitles" => self.open_subtitles(),
             "markers" => key(Key::M, none),
             "reference" => self.perform(Self::quick_reference),
             "feedback" => key(Key::R, none),

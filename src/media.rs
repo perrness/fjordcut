@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     ffi::{CStr, CString, c_char, c_void},
+    ops::Range,
     path::{Path, PathBuf},
     ptr::NonNull,
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
@@ -318,6 +319,7 @@ fn overlays(
     bypass: bool,
     grades: &mut Vec<Grade>,
     tables: &mut Vec<Table>,
+    locate: fn(&Media) -> Result<PathBuf>,
 ) -> Result<Vec<Value>> {
     let end = p.duration();
     let mut overlays = vec![];
@@ -328,7 +330,7 @@ fn overlays(
         let mut item = serde_json::to_value(o)?;
         if let Some(id) = o.media {
             let m = p.media(id)?;
-            item["path"] = json!(resolved(m)?);
+            item["path"] = json!(locate(m)?);
             if let Some(grade) = o.grade {
                 apply_grade(p, grade, &mut item, bypass, grades, tables)?;
                 let span = o.duration_ms.min(end - o.at_ms);
@@ -383,6 +385,15 @@ fn render_clips(clips: &[Clip]) -> std::borrow::Cow<'_, [Clip]> {
 /// Stable render description shared by the player, preview tool and export.
 /// Background sounds are cut at the movie end, without touching the source.
 fn plan(p: &Project, height: u32, bypass: bool) -> Result<(Value, Vec<Table>)> {
+    plan_with(p, height, bypass, resolved)
+}
+
+fn plan_with(
+    p: &Project,
+    height: u32,
+    bypass: bool,
+    locate: fn(&Media) -> Result<PathBuf>,
+) -> Result<(Value, Vec<Table>)> {
     p.validate()?;
     ensure!(
         !p.clips.is_empty(),
@@ -403,7 +414,7 @@ fn plan(p: &Project, height: u32, bypass: bool) -> Result<(Value, Vec<Table>)> {
     for (i, c) in rendered.iter().enumerate() {
         let media = p.media(c.media)?;
         let mut item = serde_json::to_value(c)?;
-        let path = resolved(media)?;
+        let path = locate(media)?;
         item["path"] = json!(path);
         item["at_ms"] = json!(at);
         item["duration_ms"] = json!(c.duration());
@@ -437,10 +448,10 @@ fn plan(p: &Project, height: u32, bypass: bool) -> Result<(Value, Vec<Table>)> {
         let duration = a.duration().min(end - a.at_ms);
         limit_span(&mut item, duration, a.fade_in_ms, a.fade_out_ms);
         item["out_ms"] = json!(a.in_ms + duration);
-        item["path"] = json!(resolved(p.media(a.media)?)?);
+        item["path"] = json!(locate(p.media(a.media)?)?);
         audio.push(item);
     }
-    let overlays = overlays(p, bypass, &mut grades, &mut tables)?;
+    let overlays = overlays(p, bypass, &mut grades, &mut tables, locate)?;
     for o in &overlays {
         if o["video"] == true && o["volume"].as_f64().unwrap_or_default() > 0. {
             // Visual parameters must not invalidate the playback asset.
@@ -487,6 +498,72 @@ impl Drop for Activity {
     }
 }
 
+fn in_window(track: &Value, window: &Range<Ms>) -> bool {
+    let start = track["at_ms"].as_i64().unwrap();
+    let end = start + track["duration_ms"].as_i64().unwrap();
+    start < window.end && end > window.start
+}
+
+/// Plan once, with original paths, then convert only the selected audio.
+/// No picture tracks or rendering resources are needed by the recognizer.
+pub(crate) struct SpeechMix {
+    audio: Vec<Value>,
+    pub groups: Vec<Range<Ms>>,
+}
+
+impl SpeechMix {
+    pub fn new(p: &Project, range: Range<Ms>, progress: &Progress) -> Result<Self> {
+        progress.check()?;
+        let (mut plan, _) = plan_with(p, 180, true, |m| Ok(m.path.clone()))?;
+        let mut audio = std::mem::take(plan["audio"].as_array_mut().context("Missing audio plan")?);
+        audio.retain(|a| in_window(a, &range));
+        let prepared: std::collections::HashSet<_> = p
+            .media
+            .iter()
+            .filter(|m| m.prepared)
+            .map(|m| m.path.as_path())
+            .collect();
+        let mut groups: Vec<Range<Ms>> = vec![];
+        for track in &mut audio {
+            progress.check()?;
+            let src = Path::new(track["path"].as_str().context("Missing audio source")?);
+            if prepared.contains(src) {
+                track["path"] = json!(formats::prepare_with_progress(src, Some(progress))?);
+            }
+            // Reading through long empty stretches can shift resampled
+            // audio. Seek to each group and keep nearby edits together.
+            let at = track["at_ms"].as_i64().unwrap();
+            let end = at + track["duration_ms"].as_i64().unwrap();
+            let span = at.max(range.start)..end.min(range.end);
+            if let Some(last) = groups.last_mut()
+                && span.start <= last.end + 5_000
+            {
+                last.end = last.end.max(span.end);
+            } else {
+                groups.push(span);
+            }
+        }
+        Ok(Self { audio, groups })
+    }
+
+    pub fn write(&self, range: Range<Ms>, output: &Path, progress: &Progress) -> Result<()> {
+        let mut audio: Vec<_> = self
+            .audio
+            .iter()
+            .filter(|a| in_window(a, &range))
+            .cloned()
+            .collect();
+        let folder = output.parent().context("Missing audio folder")?;
+        Scene::retime(&mut audio, folder, range.clone(), progress)?;
+        progress.check()?;
+        let plan = json!({"speech":true, "audio":audio, "duration_ms":range.end});
+        let scene = Scene::build(None, range.end, plan, &[])?;
+        formats::speech_wav(output, progress, |fd| {
+            scene.write_excerpt(fd, range.start, range.end - range.start)
+        })
+    }
+}
+
 pub struct Scene {
     pub(crate) handle: NonNull<c_void>,
     duration: Ms,
@@ -516,14 +593,7 @@ impl Scene {
             "Choose 1–5000 ms within the timeline"
         );
         let mut file = tempfile::tempfile()?;
-        unsafe {
-            answer::<u64>(fc_excerpt(
-                self.handle.as_ptr(),
-                file.as_raw_fd(),
-                start,
-                duration,
-            ))?;
-        }
+        self.write_excerpt(file.as_raw_fd(), start, duration)?;
         let len = duration as usize * 48 * 4;
         ensure!(
             file.metadata()?.len() == len as u64,
@@ -533,6 +603,10 @@ impl Scene {
         file.rewind()?;
         file.read_exact(&mut pcm)?;
         Ok(pcm)
+    }
+
+    fn write_excerpt(&self, fd: i32, start: Ms, duration: Ms) -> Result<u64> {
+        unsafe { answer(fc_excerpt(self.handle.as_ptr(), fd, start, duration)) }
     }
 
     pub(crate) fn camera_pcm(
@@ -598,11 +672,17 @@ impl Scene {
     ) -> Result<Self> {
         let (mut plan, tables) = plan(p, height, bypass)?;
         let audio = plan["audio"].as_array_mut().context("Missing audio plan")?;
-        audio.retain(|a| {
-            let start = a["at_ms"].as_i64().unwrap();
-            let end = start + a["duration_ms"].as_i64().unwrap();
-            start < window.end && end > window.start
-        });
+        audio.retain(|a| in_window(a, &window));
+        Self::retime(audio, folder, window, progress)?;
+        Self::build(None, p.duration(), plan, &tables)
+    }
+
+    fn retime(
+        audio: &mut [Value],
+        folder: &Path,
+        window: Range<Ms>,
+        progress: &Progress,
+    ) -> Result<()> {
         for (index, a) in audio.iter_mut().enumerate() {
             let start = a["at_ms"].as_i64().unwrap();
             let duration = a["duration_ms"].as_i64().unwrap();
@@ -634,7 +714,7 @@ impl Scene {
             a["out_ms"] = json!(to - from);
             a["render_offset_ms"] = json!(from);
         }
-        Self::build(None, p.duration(), plan, &tables)
+        Ok(())
     }
 
     pub(crate) fn listen(p: &Project, start: Ms, length: Ms) -> Result<Vec<u8>> {
@@ -756,7 +836,7 @@ impl Scene {
         }
         let mut update = json!({"changes":changes});
         if before.overlays != p.overlays {
-            update["overlays"] = json!(overlays(p, bypass, &mut grades, &mut tables)?);
+            update["overlays"] = json!(overlays(p, bypass, &mut grades, &mut tables, resolved)?);
         }
         Self::build(Some(self), self.duration, update, &tables).map(Some)
     }

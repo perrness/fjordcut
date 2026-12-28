@@ -15,6 +15,7 @@ mod scopes;
 #[cfg(feature = "ui-test")]
 mod smoke;
 mod style;
+mod subtitles;
 mod timeline;
 mod transport;
 mod updates;
@@ -72,6 +73,7 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
 #[derive(Clone, Copy, PartialEq)]
 enum Dialog {
     Export,
+    Subtitles,
     Help,
     Updates,
     Connect,
@@ -165,6 +167,7 @@ struct Editor {
     container: &'static str,
     export_quality: Quality,
     brief: brief::Brief,
+    subtitles: subtitles::Panel,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -305,6 +308,7 @@ impl Editor {
             container: "mp4",
             export_quality: Quality::Balanced,
             brief: Default::default(),
+            subtitles: Default::default(),
         };
         if let Some(path) = path
             && let Err(e) = s.open(&path)
@@ -382,6 +386,7 @@ impl Editor {
         self.set_scopes(false);
         self.dialog = None;
         self.brief = Default::default();
+        self.subtitles.update(false);
         self.links = Default::default();
         self.review = Default::default();
         self.show_links = false;
@@ -1241,6 +1246,8 @@ impl eframe::App for Editor {
                 }
                 self.toast(ctx, rect);
             });
+        self.subtitles
+            .update(self.dialog == Some(Dialog::Subtitles));
         let covered = egui::Popup::is_any_open(ctx)
             && ctx.memory(|m| {
                 m.areas().visible_layer_ids().iter().any(|id| {

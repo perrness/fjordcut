@@ -68,6 +68,16 @@ M opens markers and notes. Type a short chapter name and press Enter. Click a ma
 
 Press ⌘T to create a title or paste short plain text from your Mac onto the timeline. Adjust text, style and duration in the inspector. Drag in the viewer to position a selected layer.
 
+### Generate subtitles from speech
+
+Choose Timeline → Generate Subtitles… once your cut is ready. To subtitle just one conversation, mark its start with I and its end with O first. Choose the spoken language and click Transcribe. The bundled Whisper Turbo model recognizes speech on your Mac without a network connection or account.
+
+Fjordcut uses audible camera sound, video layers and sound clips. It skips tracks marked as music by default. If a long interview is in a separate audio file, include music tracks or change its category to Audio in the library.
+
+Review the draft and add the subtitles. Click a text layer to correct names or dialect words. Drag its edges to adjust timing. Subtitles stay at their timeline positions and are rendered into the exported picture. Check their timing after recutting video. ⌘Z undoes the entire insertion.
+
+You can also ask a connected agent to “add subtitles to the conversations.” It can apply the result without fetching the text. If you ask it to read the transcript, your client may send the text to its provider.
+
 ### Images and animations
 
 Drag a PNG or GIF from the library to the timeline. Select the layer and adjust its size, opacity and fades. A GIF loops for as long as the layer is visible. Start with a video to give the movie a duration.
@@ -116,7 +126,7 @@ Save the settings as a project preset. ⌘C followed by ⌥⌘V also copies the 
 
 ## Agent feedback
 
-Click MCP and choose a folder containing both the project and its media. Follow the setup for your own Codex or Claude Code client. Fjordcut does not start a model. Your client may send requested content to its model provider.
+Click MCP and choose a folder containing both the project and its media. Follow the setup for your own Codex or Claude Code client. Your client may send requested content to its model provider.
 
 ### Request a rough cut
 

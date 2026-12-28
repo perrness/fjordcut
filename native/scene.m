@@ -224,7 +224,9 @@ static NSArray *LoadOverlays(NSArray *items, FCScene *scene, NSArray *tables, NS
                 item[@"data"]=data;
                 item[@"dimension"]=@(llround(cbrt((double)data.length/(4*sizeof(float)))));
             }
-        } else {
+        } else if (![o[@"subtitle"] boolValue]) {
+            // Subtitle bitmaps are loaded on demand. Keeping one for every
+            // sentence in a long movie would defeat the bounded graphic cache.
             FCGraphic *graphic = [FCGraphic load:o size:scene.size error:error];
             if (!graphic) return nil;
             item[@"graphic"] = graphic;
@@ -341,6 +343,15 @@ static FCScene *Restyle(FCScene *old, NSDictionary *plan, NSArray *tables, NSErr
 
 static FCScene *Build(NSDictionary *plan, NSArray *tables, NSError **error) {
     FCScene *scene = [FCScene new];
+    if ([plan[@"speech"] boolValue]) {
+        // Preserve the mixer's timeline clock without opening muted picture
+        // sources or other recordings outside the requested audio window.
+        AVMutableComposition *audio = [AVMutableComposition composition];
+        if (!Mix(scene,audio,plan[@"audio"],[NSMutableDictionary dictionary],error)) return nil;
+        scene.asset = audio;
+        scene.duration = Time([plan[@"duration_ms"] longLongValue]);
+        return scene;
+    }
     scene.size = CGSizeMake([plan[@"width"] doubleValue],[plan[@"height"] doubleValue]);
     CMTime period = CMTimeMake([plan[@"fps_den"] intValue], [plan[@"fps_num"] intValue]);
     scene.fps = 1.0 / CMTimeGetSeconds(period);

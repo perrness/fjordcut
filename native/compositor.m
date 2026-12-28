@@ -17,6 +17,10 @@ static CGColorSpaceRef Rec709(void) {
     return color;
 }
 
+bool fc_has_metal(void) {
+    @autoreleasepool { return MTLCreateSystemDefaultDevice() != nil; }
+}
+
 static CIContext *Context(void) {
     static CIContext *context;
     static dispatch_once_t once;
@@ -169,7 +173,10 @@ static CIImage *Compose(FCInstruction *instruction, CIImage *frame, CGRect bound
             top=[[CIImage imageWithCVPixelBuffer:layer] imageByApplyingTransform:
                 CGAffineTransformMake(transform.a,-transform.b,-transform.c,transform.d,0,0)];
         } else {
-            top=[item[@"graphic"] frame:local + [item[@"offset_ms"] longLongValue]];
+            NSError *error;
+            FCGraphic *graphic = item[@"graphic"] ?: [FCGraphic load:item size:bounds.size error:&error];
+            if (!graphic) return nil;
+            top=[graphic frame:local + [item[@"offset_ms"] longLongValue]];
         }
         CGFloat factor = w*[item[@"width"] doubleValue]/top.extent.size.width;
         CGFloat tx = w*[item[@"x"] doubleValue] - factor*CGRectGetMidX(top.extent);

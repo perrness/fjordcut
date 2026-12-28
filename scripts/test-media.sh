@@ -32,6 +32,10 @@ python3 tests/workflow.py "$bin" "$dir" out
 python3 tests/layers.py "$bin" "$dir"
 python3 tests/feedback.py "$bin" "$dir"
 python3 tests/audition.py "$bin" "$dir"
+if [[ "${SPEECH_TEST:-0}" = 1 ]]; then
+    if [[ -z "${FJORDCUT_BUNDLE:-}" ]]; then scripts/build-speech.sh; fi
+    python3 tests/subtitles.py "$bin" "$dir"
+fi
 python3 tests/formats.py "$bin" "$dir" out/Reise.fjord
 
 python3 tests/example.py "$bin" "$dir"
@@ -40,6 +44,10 @@ if [[ "${SDK_TEST:-0}" = 1 ]]; then
 fi
 if [[ "${UI_TEST:-0}" = 1 ]]; then
     cargo build --locked --release --features ui-test
+    if [[ "${SPEECH_TEST:-0}" = 1 ]]; then
+        scripts/build-speech.sh
+        FJORDCUT_FFMPEG="$FFMPEG" python3 tests/subtitles.py "$target/release/fjordcut" "$dir" --ui
+    fi
     FJORDCUT_FFMPEG="$FFMPEG" python3 tests/desktop.py "$target/release/fjordcut" "$dir" all "${RUNS:-1}"
 fi
 if [[ "${VLOG_TEST:-0}" = 1 || "${VLOG_EXPORT:-0}" = 1 ]]; then

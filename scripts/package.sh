@@ -16,6 +16,11 @@ release="Fjordcut-$version"
 test "$("$app/Contents/MacOS/fjordcut" --version)" = "Fjordcut $version"
 grep -q "$release-codec-sources.tar" "$app/Contents/Resources/THIRD_PARTY.md"
 cmp "$codecs/ffmpeg" "$app/Contents/MacOS/ffmpeg"
+speech="${CARGO_TARGET_DIR:-target}/fjord-speech"
+cmp "$speech/whisper-cli" "$app/Contents/MacOS/whisper-cli"
+for model in ggml-large-v3-turbo-q5_0.bin ggml-silero-v6.2.0.bin; do
+    cmp "$speech/$model" "$app/Contents/Resources/Speech/$model"
+done
 cmp "$codecs/licenses/FFmpeg.txt" "$app/Contents/Resources/FFmpeg.txt"
 export COPYFILE_DISABLE=1
 tmp="$(mktemp -d "$PWD/target/package.XXXXXXXX")"

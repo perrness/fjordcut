@@ -8,7 +8,7 @@ Fjordcut starts a separate, replaceable FFmpeg executable with ordinary command-
 
 The macOS package includes [FFmpeg 9.1](https://ffmpeg.org/), copyright 2000–2026 the FFmpeg developers. This build enables GPL components, including x264 and x265, and is distributed under the GNU General Public License version 2. See FFmpeg.txt for the configuration and upstream notice and Licenses/FFmpeg-GPL-2.txt for the full license. No nonfree components are enabled. The executable was built from unmodified source archives.
 
-The complete corresponding source is a separate download named **Fjordcut-0.1.3-codec-sources.tar** next to the app in the [same GitHub release](https://github.com/perrness/fjordcut/releases/tag/v0.1.3). It contains all eight upstream source archives, licenses and the build script. Keep this source available alongside the executable if you redistribute it. Changes to GPL-covered components require corresponding changes to the source you provide.
+The complete corresponding source is a separate download named **Fjordcut-0.1.4-codec-sources.tar** next to the app in the [same GitHub release](https://github.com/perrness/fjordcut/releases/tag/v0.1.4). It contains all eight upstream source archives, licenses and the build script. Keep this source available alongside the executable if you redistribute it. Changes to GPL-covered components require corresponding changes to the source you provide.
 
 The executable includes the following libraries. The license texts and patent notices are in Licenses.
 
@@ -22,6 +22,15 @@ The executable includes the following libraries. The license texts and patent no
 
 Apple frameworks are supplied by the operating system. Software licenses do not provide blanket permission for patented technologies, music, video, camera profiles or other third-party content.
 
+## Local speech recognition
+
+The application runs [whisper.cpp 1.9.6](https://github.com/ggml-org/whisper.cpp/tree/v1.9.6) as a separate executable. The bundle includes its license and dependency notices in Licenses/whisper.cpp-LICENSE.txt.
+
+Two models are installed in Contents/Resources/Speech. Each is available under the MIT license.
+
+- [OpenAI Whisper large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo), [GGML Q5_0 weights](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-large-v3-turbo-q5_0.bin). See Licenses/Whisper-LICENSE.txt.
+- [Silero VAD](https://github.com/snakers4/silero-vad), [GGML 6.2.0 weights](https://huggingface.co/ggml-org/whisper-vad/blob/main/ggml-silero-v6.2.0.bin). See Licenses/Silero-LICENSE.txt.
+
 ## Rust and artwork
 
-The app bundle includes Licenses/Crates.txt with the dependency list, notices and font licenses, and Licenses/Rust-library.html with the Rust standard library notices. The icon font is from [Phosphor](https://phosphoricons.com/). The sample uses synthetic images, music and ambience described in [assets/README.md](https://github.com/perrness/fjordcut/blob/v0.1.3/assets/README.md). No camera manufacturer's LUT or hosted agent is included.
+The app bundle includes Licenses/Crates.txt with the dependency list, notices and font licenses, and Licenses/Rust-library.html with the Rust standard library notices. The icon font is from [Phosphor](https://phosphoricons.com/). The sample uses synthetic images, music and ambience described in [assets/README.md](https://github.com/perrness/fjordcut/blob/v0.1.4/assets/README.md). No camera manufacturer's LUT or hosted agent is included.

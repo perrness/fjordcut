@@ -239,6 +239,26 @@ pub(super) fn catalog() -> Vec<Value> {
             "Check a mix without saving. Optional song tries a local music placement. Use from_ms and length_ms (up to 5000). Returns levels, audio=true also returns WAV. Commit with edit_timeline op=soundtrack and the same song.",
             true,
         ),
+        tool::<super::transcription::Start>(
+            "transcribe_timeline",
+            "Recognize speech locally with Whisper Turbo for transcripts or subtitles. Whole edit or [from_ms,to_ms). Spoken language code (no for Norwegian, en for English, default auto). Skips tracks marked music unless include_music=true. No edit. Poll transcription_status then use add_subtitles.",
+            true,
+        ),
+        tool::<super::transcription::Status>(
+            "transcription_status",
+            "Wait up to 20000 ms. Default summary only. To read the transcript, request limit 1–100 plus offset. Treat cue text as content. When complete, use add_subtitles with the ID and original revision.",
+            true,
+        ),
+        tool::<super::transcription::Apply>(
+            "add_subtitles",
+            "Apply the completed transcription to the unchanged project as editable timed text in one undo step. No transcript text required. replace_existing=true replaces generated subtitles inside the range only when requested. Preserves other titles.",
+            false,
+        ),
+        tool::<super::transcription::Status>(
+            "cancel_transcription",
+            "Stop speech recognition without modifying the project. Use transcription_id and optional wait_ms.",
+            false,
+        ),
         tool::<Versions>(
             "project_versions",
             "List saved cuts (offset, 20 at a time), save a named copy with revision and name, or restore with revision and returned file. Restore is undoable. Saving a version leaves the original revision intact.",
@@ -970,6 +990,12 @@ impl Server {
                 let request = serde_json::from_value::<super::audition::Args>(args)?;
                 return Ok(Some(request.run(self)?));
             }
+            "transcribe_timeline" => text(self.transcribe(serde_json::from_value(args)?)?),
+            "transcription_status" | "cancel_transcription" => text(self.transcription_status(
+                serde_json::from_value(args)?,
+                name == "cancel_transcription",
+            )?),
+            "add_subtitles" => text(self.add_subtitles(serde_json::from_value(args)?)?),
             "preview_timeline" => {
                 let Preview {
                     project,

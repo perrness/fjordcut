@@ -41,7 +41,15 @@ fn init(s: &mut Server) -> Result<()> {
     assert_eq!(replies.len(), 3);
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 24);
+    for name in [
+        "transcribe_timeline",
+        "transcription_status",
+        "add_subtitles",
+        "cancel_transcription",
+    ] {
+        assert!(tools.iter().any(|t| t["name"] == name));
+    }
     assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
     assert_eq!(replies[2]["id"], "P");
     Ok(())

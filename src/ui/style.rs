@@ -62,6 +62,18 @@ pub fn theme(ctx: &Context) {
         }
     }
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    // The native video preview uses Core Text's automatic fallback. egui
+    // needs an explicit fallback for the same words in drafts and text edits.
+    if let Ok(bytes) = fs::read("/System/Library/Fonts/Supplemental/Arial Unicode.ttf")
+        .or_else(|_| fs::read("/System/Library/Fonts/STHeiti Light.ttc"))
+    {
+        fonts
+            .font_data
+            .insert("unicode".into(), FontData::from_owned(bytes).into());
+        for family in fonts.families.values_mut() {
+            family.push("unicode".into());
+        }
+    }
     ctx.set_fonts(fonts);
     ctx.set_theme(Theme::Dark);
     ctx.style_mut(|s| {
@@ -384,6 +396,17 @@ pub fn precise(ms: Ms) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtitle_draft_and_editor_can_display_recognized_text() {
+        let ctx = Context::default();
+        theme(&ctx);
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            for size in [15., 16.] {
+                assert!(ctx.fonts_mut(|f| f.has_glyphs(&body(size), "Blåbær 你好海 こんにちは")));
+            }
+        });
+    }
 
     #[test]
     fn keyboard_zoom_keeps_window_and_video_in_the_same_coordinates() {

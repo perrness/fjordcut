@@ -9,7 +9,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Output, Stdio},
 };
 
 pub(crate) fn ffmpeg() -> Result<PathBuf> {
@@ -56,6 +56,12 @@ fn cache_file(src: &Path) -> Result<PathBuf> {
         .context(tr("Finner ikke hurtigbufferen", "Missing cache location"))?
         .join("media-v1");
     fs::create_dir_all(&dir)?;
+    Ok(dir.join(format!("{:016x}.mov", source_key(src)?)))
+}
+
+/// Distinguish a recording replaced or updated in place, even when the
+/// .fjord file has not changed. Use the same identity as the media cache.
+pub(crate) fn source_key(src: &Path) -> Result<u64> {
     let info = src.metadata()?;
     ensure!(
         info.is_file(),
@@ -71,7 +77,7 @@ fn cache_file(src: &Path) -> Result<PathBuf> {
         info.mtime_nsec(),
     )
         .hash(&mut h);
-    Ok(dir.join(format!("{:016x}.mov", h.finish())))
+    Ok(h.finish())
 }
 
 fn source(program: &Path, src: &Path) -> Result<Command> {
@@ -96,6 +102,31 @@ fn source(program: &Path, src: &Path) -> Result<Command> {
 }
 
 pub(crate) fn prepare(src: &Path) -> Result<PathBuf> {
+    prepare_with_progress(src, None)
+}
+
+// Header inspection and conversion both read an already opened source from
+// stdin. Keep stderr off a pipe so a long diagnostic can't block cancellation.
+fn capture(cmd: &mut Command, progress: Option<&Progress>) -> Result<Output> {
+    let Some(progress) = progress else {
+        return Ok(cmd.output()?);
+    };
+    progress.check()?;
+    let mut log = tempfile::tempfile()?;
+    let child = cmd.stderr(log.try_clone()?).spawn()?;
+    let status = wait_for_child(child, progress)?;
+    progress.check()?;
+    log.rewind()?;
+    let mut stderr = vec![];
+    log.take(256 * 1024).read_to_end(&mut stderr)?;
+    Ok(Output {
+        status,
+        stderr,
+        stdout: vec![],
+    })
+}
+
+pub(crate) fn prepare_with_progress(src: &Path, progress: Option<&Progress>) -> Result<PathBuf> {
     let saved = cache_file(src)?;
     if saved.is_file() && !saved.is_symlink() {
         return Ok(saved);
@@ -103,7 +134,7 @@ pub(crate) fn prepare(src: &Path) -> Result<PathBuf> {
     let exe = ffmpeg()?;
     // Inspect headers before conversion. Stream copy works for common cameras
     // shooting AVC or HEVC in a container that Core Media cannot open.
-    let info = source(&exe, src)?.output()?;
+    let info = capture(&mut source(&exe, src)?, progress)?;
     let log = String::from_utf8_lossy(&info.stderr);
     let streams: Vec<_> = log
         .lines()
@@ -181,7 +212,7 @@ pub(crate) fn prepare(src: &Path) -> Result<PathBuf> {
         .args(codec)
         .args(["-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-f", "mov"])
         .arg(tmp.path());
-        let converted = cmd.output()?;
+        let converted = capture(&mut cmd, progress)?;
         if !converted.status.success() {
             problem = String::from_utf8_lossy(&converted.stderr)
                 .chars()
@@ -238,6 +269,19 @@ fn encoder() -> Result<Command> {
     Ok(cmd)
 }
 
+pub(crate) fn wait_for_child(mut child: Child, progress: &Progress) -> std::io::Result<ExitStatus> {
+    loop {
+        if progress.check().is_err() {
+            let _ = child.kill();
+            return child.wait();
+        }
+        if let Some(code) = child.try_wait()? {
+            return Ok(code);
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+}
+
 // A dedicated waiter can interrupt even if a codec blocks the frame writer.
 // Diagnostics go to a temporary file, never to the MCP stdio transport.
 fn run(
@@ -250,18 +294,7 @@ fn run(
     let mut child = cmd.stdin(Stdio::piped()).stderr(log.try_clone()?).spawn()?;
     let input = child.stdin.take().unwrap();
     let (frames, exit) = thread::scope(|scope| {
-        let wait = scope.spawn(move || {
-            loop {
-                if progress.check().is_err() {
-                    let _ = child.kill();
-                    return child.wait();
-                }
-                if let Some(code) = child.try_wait()? {
-                    return Ok(code);
-                }
-                thread::sleep(Duration::from_millis(40));
-            }
-        });
+        let wait = scope.spawn(move || wait_for_child(child, progress));
         (writer(input), wait.join().unwrap())
     });
     progress.check()?;
@@ -276,6 +309,35 @@ fn run(
         );
     }
     frames
+}
+
+/// Whisper input. Keep the only named audio file in the caller's private
+/// temporary directory, with no reference to the source or project name.
+pub(crate) fn speech_wav(
+    output: &Path,
+    progress: &Progress,
+    write: impl FnOnce(i32) -> Result<u64>,
+) -> Result<()> {
+    let mut cmd = encoder()?;
+    cmd.args([
+        "-f",
+        "s16le",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-i",
+        "pipe:0",
+        "-ar",
+        "16000",
+        "-ac",
+        "1",
+        "-c:a",
+        "pcm_s16le",
+    ])
+    .arg(output);
+    run(cmd, progress, |pipe| write(pipe.as_raw_fd()))?;
+    Ok(())
 }
 
 // Feed only unscaled camera PCM to FFmpeg. Several moderate tempo

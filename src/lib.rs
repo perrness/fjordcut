@@ -14,6 +14,7 @@ pub mod model;
 pub mod music;
 mod relink;
 pub mod scopes;
+mod speech;
 pub mod store;
 pub mod ui;
 pub mod versions;
