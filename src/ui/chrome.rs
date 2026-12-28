@@ -381,7 +381,7 @@ impl Editor {
             ui,
             at(229., 12., 33., 33.),
             i::FOLDER_OPEN,
-            tr("Åpne prosjekt  ⌘O", "Open project  ⌘O"),
+            crate::language::hint!("Åpne prosjekt  ⌘O", "Open project  ⌘O"),
             false,
             true,
         ) {
@@ -391,7 +391,7 @@ impl Editor {
             ui,
             at(266., 12., 33., 33.),
             i::ARROW_U_UP_LEFT,
-            tr("Angre  ⌘Z", "Undo  ⌘Z"),
+            crate::language::hint!("Angre  ⌘Z", "Undo  ⌘Z"),
             false,
             self.can_undo,
         ) {
@@ -401,7 +401,7 @@ impl Editor {
             ui,
             at(301., 12., 33., 33.),
             i::ARROW_U_UP_RIGHT,
-            tr("Gjør om  ⇧⌘Z", "Redo  ⇧⌘Z"),
+            crate::language::hint!("Gjør om  ⇧⌘Z", "Redo  ⇧⌘Z"),
             false,
             self.can_redo,
         ) {
@@ -411,7 +411,7 @@ impl Editor {
             ui,
             at(338., 12., 33., 33.),
             i::CLOCK_COUNTER_CLOCKWISE,
-            tr("Arbeidsversjoner  ⌥⌘S", "Project versions  ⌥⌘S"),
+            crate::language::hint!("Arbeidsversjoner  ⌥⌘S", "Project versions  ⌥⌘S"),
             false,
             true,
         ) {
@@ -498,7 +498,7 @@ impl Editor {
             ui,
             at(end - 272., 12., 32., 33.),
             i::KEYBOARD,
-            tr(
+            crate::language::hint!(
                 "Hurtigtaster  ⌘/  ·  Håndbok  F1",
                 "Shortcuts  ⌘/  ·  Manual  F1",
             ),
@@ -553,7 +553,11 @@ impl Editor {
         let fit = ((area.width() - 18.) / w as f32).min((area.height() - 14.) / h as f32);
         let surface = Rect::from_center_size(area.center(), vec2(w as f32 * fit, h as f32 * fit));
         self.preview_rect = surface;
-        #[cfg(feature = "ui-test")]
+        #[cfg(windows)]
+        if self.shown {
+            self.player.draw(ui, surface, self.scopes.active);
+        }
+        #[cfg(all(feature = "ui-test", not(windows)))]
         if let Some(frame) = &self.test.poster {
             ui.painter().image(
                 frame.id(),
@@ -606,7 +610,7 @@ impl Editor {
             ui,
             review,
             i::CHAT_TEXT,
-            tr(
+            crate::language::hint!(
                 "Tilbakemelding til agenten  R  ·  Samtaler  ⇧R",
                 "Agent feedback  R  ·  Threads  ⇧R",
             ),
@@ -738,8 +742,8 @@ impl Editor {
                     area.center() + vec2(0., 36.),
                     Align2::CENTER_CENTER,
                     tr(
-                        "Klargjør medier. Sjekk om macOS ber om filtilgang.",
-                        "Preparing media. Check for a macOS file access prompt.",
+                        "Klargjør medier. Sjekk om du må gi tilgang til filene.",
+                        "Preparing media. Check for a file access prompt.",
                     ),
                     body(13.),
                     SOFT,
@@ -797,7 +801,7 @@ impl Editor {
                 ui,
                 pos2(x, y + 13.),
                 Align2::CENTER_CENTER,
-                tr(
+                crate::language::hint!(
                     "Dra filer hit fra Finder, eller velg dem selv.",
                     "Drop files here from Finder or browse your Mac.",
                 ),
@@ -1002,8 +1006,9 @@ impl Editor {
 
     pub(super) fn modal(&mut self, ctx: &Context) {
         let dialog = self.dialog.unwrap();
-        let can_close = dialog != Dialog::Conflict
-            && self.updates.install != super::updates::Install::Installing;
+        let can_close = dialog != Dialog::Conflict;
+        #[cfg(not(windows))]
+        let can_close = can_close && self.updates.install != super::updates::Install::Installing;
         let title = match dialog {
             Dialog::Export => tr("Eksporter film", "Export movie"),
             Dialog::Subtitles => tr("Lag undertekster", "Generate subtitles"),
@@ -1122,7 +1127,7 @@ impl Editor {
             if btn(
                 ui,
                 i::FOLDER,
-                tr("Vis i Finder", "Show in Finder"),
+                crate::language::hint!("Vis i Finder", "Show in Finder"),
                 Btn::Soft,
             ) {
                 platform::reveal(&store.path);
@@ -1200,7 +1205,7 @@ impl Editor {
             );
         }
         ui.add_space(7.);
-        ui.label(tr("Kopier kommandoen for klienten din og kjør den i Terminal. Åpne en ny økt i klienten etterpå.","Copy the command for your client, run it in Terminal, then start a new client session."));
+        ui.label(crate::language::hint!("Kopier kommandoen for klienten din og kjør den i Terminal. Åpne en ny økt i klienten etterpå.","Copy the command for your client, run it in Terminal, then start a new client session."));
         let exe = std::env::current_exe().unwrap_or_default();
         for (name, start) in [
             ("Codex", "codex mcp add fjordcut --"),
@@ -1349,7 +1354,7 @@ impl Editor {
                     if btn(
                         ui,
                         i::FOLDER_OPEN,
-                        tr("Vis i Finder", "Show in Finder"),
+                        crate::language::hint!("Vis i Finder", "Show in Finder"),
                         Btn::Primary,
                     ) {
                         platform::reveal(&file.path);
@@ -1568,6 +1573,13 @@ impl Editor {
     }
 }
 
+#[cfg(windows)]
+fn quote(p: &Path) -> String {
+    // PowerShell single-quoted strings escape a quote by doubling it.
+    format!("'{}'", p.to_string_lossy().replace('\'', "''"))
+}
+
+#[cfg(not(windows))]
 fn quote(p: &Path) -> String {
     format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
 }

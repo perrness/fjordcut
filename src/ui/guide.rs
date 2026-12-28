@@ -89,7 +89,7 @@ impl Editor {
         self.show_dialog(super::Dialog::Help);
     }
     pub(super) fn help_modal(&mut self, ui: &mut Ui) {
-        let contents = chapters(tr(NO, EN));
+        let contents = chapters(crate::language::hint!(NO, EN));
         let w = ui.available_width();
         let guide = &mut self.guide;
         let search = ui.allocate_space(vec2(w, 34.)).1;
@@ -216,7 +216,19 @@ mod tests {
     #[test]
     fn both_manuals_have_all_chapters_and_shortcuts() {
         let mut rows = vec![];
-        for input in [NO, EN] {
+        for input in [crate::language::hint!(NO), crate::language::hint!(EN)] {
+            #[cfg(windows)]
+            assert!(
+                !input.contains(['⌘', '⌥', '⇧'])
+                    && !input.contains("Finder")
+                    && !input.contains("Mac")
+                    && !input.contains("macOS")
+                    && !input.contains("Fjordcut →")
+                    && input.contains("Fjordcut.exe")
+                    && input.contains("FFprobe")
+                    && (input.contains("per minute of the entire movie")
+                        || input.contains("per minutt av hele filmen"))
+            );
             let parts = chapters(input);
             assert_eq!(parts.len(), 10);
             assert!(
@@ -232,7 +244,11 @@ mod tests {
                 .filter_map(key_row)
                 .collect::<Vec<_>>();
             assert!(keys.len() >= 34);
-            assert!(keys.iter().any(|(key, _)| key.contains("⇧R")));
+            assert!(keys.iter().any(|(key, _)| key.contains(if cfg!(windows) {
+                "Shift+R"
+            } else {
+                "⇧R"
+            })));
             rows.push(keys.len());
         }
         assert_eq!(rows[0], rows[1]);

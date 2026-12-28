@@ -1,12 +1,18 @@
 # Fjordcut
 
-A local video editor for Apple Silicon Macs. Cut a trip by hand, ask Codex or Claude Code for a rough cut, or switch between the two in the same project.
+A local video editor for Windows x64 and Apple Silicon Macs. Cut a trip by hand, ask Codex or Claude Code for a rough cut, or switch between the two in the same project.
 
-**[Download Fjordcut 0.1.5 for Mac](https://github.com/perrness/fjordcut/releases/download/v0.1.5/Fjordcut-0.1.5-macOS-arm64.zip)** · [Release notes](https://github.com/perrness/fjordcut/releases/tag/v0.1.5) · [Manual](docs/Manual-en.md) · [Shortcuts](docs/Manual-en.md#shortcuts) · [Norwegian manual](docs/Manual-no.md)
+**[Download Fjordcut 0.1.5 for Windows x64](https://github.com/perrness/fjordcut/releases/download/v0.1.5/Fjordcut-0.1.5-Windows-x64.zip)** · **[Mac (Apple Silicon)](https://github.com/perrness/fjordcut/releases/download/v0.1.5/Fjordcut-0.1.5-macOS-arm64.zip)** · [Release notes](https://github.com/perrness/fjordcut/releases/tag/v0.1.5) · [Manual](docs/Manual-en.md) · [Shortcuts](docs/Manual-en.md#shortcuts) · [Norwegian manual](docs/Manual-no.md)
 
 ![Fjordcut showing the library, a travel film in the viewer, color adjustments and a five-track timeline](docs/editor.png)
 
 ## Install and open
+
+### Windows
+
+Choose **Extract All** on the ZIP, open the extracted **Fjordcut** folder and run **Fjordcut.exe**. Keep the other files and folders beside it. This build is unsigned. Choose **Menu → Check for Updates…** for the latest Windows ZIP. See [Windows setup, shortcuts, project transfer and build instructions](docs/Windows.md).
+
+### Mac
 
 You need **Apple Silicon and macOS 13 or later**. Download just the app ZIP above (about 570 MB). It includes Whisper Turbo for offline subtitles.
 
@@ -16,7 +22,7 @@ You need **Apple Silicon and macOS 13 or later**. Download just the app ZIP abov
 
 **Fjordcut is the only app you need to start.** It runs the included FFmpeg and Whisper Turbo automatically when needed. Editing, subtitling, grading and exporting work offline without a terminal, server, account or subscription. Connecting your own AI client is optional.
 
-### Get updates
+### Get updates on Mac
 
 **On 0.1.4 or earlier?** Follow the installation steps above once to get the built-in updater.
 
@@ -51,7 +57,7 @@ Drag the library divider to change the number of columns, double-click to reset 
 
 ### Subtitle a conversation
 
-Choose **Timeline → Generate Subtitles…**, select the spoken language and review the draft. Mark a range with **I** and **O** first to subtitle just that part. Recognition runs offline on the Mac. The app includes the model and needs no API key or separate installation.
+Choose **Timeline → Generate Subtitles…**, select the spoken language and review the draft. Mark a range with **I** and **O** first to subtitle just that part. Recognition runs offline on your computer. The app includes the model and needs no API key or separate installation.
 
 You can also ask a [connected agent](docs/MCP.md#tekst-samtalene) to “Add subtitles to the Norwegian conversations in Reise.fjord.” Correct any names on the timeline before exporting. The text becomes part of the picture. **⌘Z** undoes the whole insertion.
 
@@ -103,7 +109,7 @@ Click the project name and choose **Find missing files in a folder** to reconnec
 
 ## Formats
 
-Fjordcut uses the macOS media frameworks for compatible media, including many H.264, HEVC and ProRes files. When necessary, FFmpeg creates a local working copy under `~/Library/Caches/Fjordcut`. The first conversion can take time and disk space. Original media is preserved.
+On Windows, Fjordcut uses bundled FFmpeg and FFprobe executables. On Mac, Fjordcut uses the macOS media frameworks for compatible media, including many H.264, HEVC and ProRes files. When necessary, FFmpeg creates a local working copy under `~/Library/Caches/Fjordcut`. The first conversion can take time and disk space. Original media is preserved.
 
 The [import list](src/media.rs) includes MP4, MOV, MKV, MXF, WebM, AVI, MPEG-TS, MTS, WAV, AIFF, AAC, MP3, FLAC, Ogg, Opus, PNG, JPEG, HEIC, TIFF, WebP and GIF. The actual streams must be decodable. Encrypted media, proprietary camera formats and some codec combinations may fail. Fjordcut uses one video stream and the first audio track in each file.
 
@@ -121,10 +127,10 @@ Choose 480p, 720p, 1080p, 1440p or 2160p with landscape, portrait or square fram
 
 ## Build and test
 
-Fjordcut is written in Rust with native macOS integration for AVFoundation, Core Image, Metal and VideoToolbox. Builds and tests run locally. The current release was tested on an M1 Pro running macOS 26.3. See [development instructions](docs/Development.md) and the [English walkthrough](docs/English.md).
+Fjordcut is written in Rust with a [Windows backend](docs/Windows.md) and native macOS integration for AVFoundation, Core Image, Metal and VideoToolbox. Builds and tests run locally. The current release was tested on an M1 Pro running macOS 26.3. See [development instructions](docs/Development.md) and the [English walkthrough](docs/English.md).
 
 The screenshots come from the app’s window tests with an English example project. The test draws the rendered frame where macOS normally displays a separate video surface. The [sample artwork and audio](assets/README.md) are synthetic.
 
 ## License
 
-The editor is available under the [MIT license](LICENSE). Keep the copyright notice and license text when redistributing it. The bundled [FFmpeg executable](THIRD_PARTY.md) includes x264 and x265 and is distributed separately under GPLv2. Its [corresponding source, build script and licenses](https://github.com/perrness/fjordcut/releases/download/v0.1.5/Fjordcut-0.1.5-codec-sources.tar) are provided alongside the app. Other components retain their own terms. See [FFmpeg’s legal information](https://ffmpeg.org/legal.html) for licensing and patent considerations.
+The editor is available under the [MIT license](LICENSE). Keep the copyright notice and license text when redistributing it. The bundled [FFmpeg executable](THIRD_PARTY.md) includes x264 and x265 and is distributed separately under GPLv2. The release includes the corresponding source, build script and licenses for [Windows x64](https://github.com/perrness/fjordcut/releases/download/v0.1.5/Fjordcut-0.1.5-Windows-codec-sources.tar) and [macOS](https://github.com/perrness/fjordcut/releases/download/v0.1.5/Fjordcut-0.1.5-codec-sources.tar). Other components retain their own terms. See [FFmpeg’s legal information](https://ffmpeg.org/legal.html) for licensing and patent considerations.

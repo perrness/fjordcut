@@ -1,6 +1,6 @@
 # Building and testing Fjordcut
 
-Fjordcut is an arm64 macOS desktop application. The Rust package is pinned to Rust 1.92.0. The build targets macOS 13 or newer. Local validation used an Apple M1 Pro running macOS 26.3. Older macOS releases have not been tested.
+See [Windows builds and testing](Windows.md) for Windows x64. The instructions below cover the arm64 macOS desktop app. The Rust package is pinned to Rust 1.92.0. The build targets macOS 13 or newer. Local validation used an Apple M1 Pro running macOS 26.3. Older macOS releases have not been tested.
 
 ## Local build
 

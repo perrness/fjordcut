@@ -614,7 +614,7 @@ impl Editor {
             ui,
             inside(footer, footer.width() - 192., 0., 192., 36.),
             i::PAPER_PLANE_TILT,
-            tr("Send til agent  ⌘Enter", "Send to agent  ⌘Enter"),
+            crate::language::hint!("Send til agent  ⌘Enter", "Send to agent  ⌘Enter"),
             if can_send {
                 Btn::Primary
             } else {

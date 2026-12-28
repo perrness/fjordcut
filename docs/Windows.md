@@ -1,0 +1,51 @@
+# Fjordcut on Windows
+
+Download the [portable Windows x64 ZIP](https://github.com/perrness/fjordcut/releases/download/v0.1.5/Fjordcut-0.1.5-Windows-x64.zip). It targets 64-bit Intel and AMD PCs running Windows 10 or 11 with a Direct3D 12 or Vulkan graphics driver. The application is unsigned. Windows may show an unknown publisher warning. Download from the official release and keep system protections enabled.
+
+## Start editing
+
+1. Right-click the ZIP and choose **Extract All**. Put the extracted **Fjordcut** folder on a local drive.
+2. Open **Fjordcut.exe**. Keep **bin**, **Resources** and **Licenses** beside it. No separate Python, FFmpeg or model installation is required.
+3. Choose **Try sample project** and a writable folder. Press **Space** to play the 12-second film. Press **Ctrl+I** to import, **Ctrl+Z** to undo and **Ctrl+E** to export. **F1** opens the built-in manual.
+4. Use **Menu → Timeline → Generate Subtitles…** for offline subtitles. The bundled Whisper Turbo and Silero models run on the CPU. The app selects the AVX2 executable on compatible processors. Transcription time depends on the processor.
+
+Windows uses the same editing tools and project format as the Mac release. The viewer uses wgpu and WASAPI. Bundled FFmpeg programs handle video decoding and encoding on the CPU. Playback and export speed can differ from a Mac with hardware encoding. When exporting with audio, allow about 12 MB of extra space on the destination drive for every minute of the movie, including sections at normal speed. Title fonts and color rendering can differ slightly between platforms. The footage scanner measures properties such as motion, sharpness and brightness. Apple Vision subject labels are available on macOS only.
+
+### Move a Mac project to Windows
+
+Copy the .fjord file, its .fjord.history folder, the original recordings, graphics, music and LUTs. Keep a separate backup. Open the copied project, click its name and choose **Find missing files in a folder**. Choose the folder with the originals and review the proposed matches. Repeat for other folders, or reconnect a renamed item from its library menu. The project stores absolute paths. Save the Windows copy separately so the Mac copy retains its original locations.
+
+### Updates and local data
+
+Choose **Menu → Check for Updates…**. The in-app Sparkle installer is specific to macOS. Windows opens the matching ZIP in your browser. Quit the old version before extracting a new ZIP into a fresh folder. Projects live where you save them. Preferences and recent project information are under %LOCALAPPDATA%\Fjordcut. Work in a local folder outside OneDrive or other sync services. If a provider marks a file as a cloud placeholder or reparse point, copy the project and media into an ordinary local folder first.
+
+### Optional agent connection
+
+Use **MCP** to choose a project folder and copy the command for your client. Run the copied command in PowerShell and start a new client session. The command uses the full path to Fjordcut.exe. Reconnect after moving the app. See the [MCP guide](MCP.md) for project access and editing commands.
+
+## Build from source
+
+This release is cross-compiled on an Apple Silicon Mac. The release code is on the [Windows release branch](https://github.com/perrness/fjordcut/tree/release/windows-0.1.5). The original v0.1.5 tag identifies the Mac build.
+
+Install Xcode command line tools, Rust 1.92.0, Python 3.10 or later, pkg-config, CMake 3.31, Ninja, Meson 1.9, NASM 3.02 and Wine with x64 support. Add the bin directory from [LLVM-MinGW 20261215 for macOS](https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-macos-universal.tar.xz) to PATH. The archive SHA-256 is b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c.
+
+Run these commands at the root of the checkout.
+
+    rustup target add x86_64-pc-windows-gnullvm
+    cargo fetch --locked --target x86_64-pc-windows-gnullvm
+    scripts/build-windows.sh
+
+The builder downloads pinned codec sources and speech assets, verifies their SHA-256 values and builds static Windows executables. It uses a host FFmpeg with libx264 for the editable example. Set FFMPEG to the absolute path of an existing host binary to skip building the Mac helper. Set WINEPREFIX to an isolated Wine prefix for version and encoder checks. The package and hashes are written under dist/release.
+
+To rebuild FFmpeg and FFprobe alone, extract [Windows codec sources](https://github.com/perrness/fjordcut/releases/download/v0.1.5/Fjordcut-0.1.5-Windows-codec-sources.tar) and run the adjacent build-windows-codecs.sh with the tools above. It reads all nine archives from sources and writes ffmpeg.exe and ffprobe.exe beside the script. Set FJORDCUT_WINDOWS_CODECS to that folder when building the app to reuse both helpers.
+
+## Test a package
+
+On Windows, extract the ZIP. From the repository run the following in PowerShell with Python 3 installed. Substitute the location of the extracted folder.
+
+    python -X utf8 tests/windows.py 'C:\Apps\Fjordcut'
+
+Add **--full** to also test UHD, other codecs, layers, sound, feedback and frame timing. This test uses a temporary folder and synthetic media. It checks the example, project relinking, MCP, export, decoding and the installed executable. To check sound and graphics on your hardware, play the example, drag the playhead across a cut and export the movie. Compare the title and mix in the exported movie with the preview.
+
+
+For Rust tests built on the Mac with `cargo test --no-run --release --locked --target x86_64-pc-windows-gnullvm`, copy the bundled Noto font into `Resources/Fonts` beside the test executables. Point FJORDCUT_FFMPEG to the packaged ffmpeg.exe when running them. The three ignored render tests are part of the macOS test suite.

@@ -126,14 +126,13 @@ struct Source {
 }
 impl Source {
     fn read(m: &Media) -> Result<Self> {
-        use std::os::unix::fs::MetadataExt;
         ensure!(m.kind == Kind::Video, "Select video sources");
         let stat = fs::metadata(&m.path)?;
         Ok(Self {
             file: m.clone(),
             size: stat.len(),
             modified: stat.modified()?,
-            inode: stat.ino(),
+            inode: crate::files::identity_at(&m.path)?,
         })
     }
 }

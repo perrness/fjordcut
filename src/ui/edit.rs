@@ -140,9 +140,9 @@ impl Editor {
                 // paths or media. The session keeps the editing decisions.
                 self.clipboard.marker = format!("Fjordcut · {n} · {}", self.revision);
                 self.clipboard.saved = Some(bundle);
-                #[cfg(feature = "ui-test")]
+                #[cfg(all(feature = "ui-test", not(windows)))]
                 let test = self.test.folder.is_some();
-                #[cfg(not(feature = "ui-test"))]
+                #[cfg(any(not(feature = "ui-test"), windows))]
                 let test = false;
                 if !test {
                     self.ctx.copy_text(self.clipboard.marker.clone());
@@ -258,18 +258,42 @@ impl Editor {
     pub(super) fn timeline_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(202.);
         for (action, label, keys) in [
-            (Action::Cut, tr("Klipp ut", "Cut"), "⌘X"),
-            (Action::Copy, tr("Kopier", "Copy"), "⌘C"),
-            (Action::Paste, tr("Lim inn", "Paste"), "⌘V"),
-            (Action::Duplicate, tr("Dupliser", "Duplicate"), "⌘D"),
+            (
+                Action::Cut,
+                tr("Klipp ut", "Cut"),
+                crate::language::hint!("⌘X"),
+            ),
+            (
+                Action::Copy,
+                tr("Kopier", "Copy"),
+                crate::language::hint!("⌘C"),
+            ),
+            (
+                Action::Paste,
+                tr("Lim inn", "Paste"),
+                crate::language::hint!("⌘V"),
+            ),
+            (
+                Action::Duplicate,
+                tr("Dupliser", "Duplicate"),
+                crate::language::hint!("⌘D"),
+            ),
             (
                 Action::PasteGrade,
                 tr("Lim inn farger", "Paste grade"),
-                "⌥⌘V",
+                crate::language::hint!("⌥⌘V"),
             ),
             (Action::Delete, tr("Slett", "Delete"), "⌫"),
-            (Action::SelectAll, tr("Marker alt", "Select all"), "⌘A"),
-            (Action::Clear, tr("Fjern markering", "Deselect"), "⇧⌘A"),
+            (
+                Action::SelectAll,
+                tr("Marker alt", "Select all"),
+                crate::language::hint!("⌘A"),
+            ),
+            (
+                Action::Clear,
+                tr("Fjern markering", "Deselect"),
+                crate::language::hint!("⇧⌘A"),
+            ),
         ] {
             if matches!(action, Action::Delete | Action::SelectAll) {
                 ui.separator();

@@ -343,6 +343,8 @@ impl Cube {
 type Cache = (std::path::PathBuf, SystemTime, u64, Arc<Cube>);
 
 pub fn cached_cube(file: &Path) -> Result<Arc<Cube>> {
+    #[cfg(windows)]
+    crate::files::local_source(file)?;
     static CACHE: OnceLock<Mutex<Vec<Cache>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let meta = fs::metadata(file)?;

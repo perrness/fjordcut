@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
@@ -94,7 +93,9 @@ impl Store {
         );
         let path = std::path::absolute(path)?;
         ensure!(
-            !path.is_symlink(),
+            !path
+                .symlink_metadata()
+                .is_ok_and(|m| crate::files::is_link(&m)),
             tr(
                 "Prosjektfilen kan ikke være en symbolsk lenke",
                 "Project files cannot be symbolic links"
@@ -105,14 +106,14 @@ impl Store {
 
     fn lock(&self) -> Result<File> {
         let lock = self.path.with_extension("fjord.lock");
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(lock)?;
+        let file = crate::files::regular(
+            &lock,
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false),
+        )?;
         file.try_lock().context(tr(
             "Prosjektet er i bruk akkurat nå. Prøv igjen.",
             "The project is busy. Please try again.",
@@ -122,23 +123,21 @@ impl Store {
 
     fn read(&self) -> Result<Document> {
         let mut bytes = vec![];
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&self.path)
-            .with_context(|| {
+        let file = crate::files::regular(&self.path, OpenOptions::new().read(true)).with_context(
+            || {
                 crate::language::translated!(
                     "Kan ikke lese {}",
                     "Cannot read {}",
                     self.path.display()
                 )
-            })?;
+            },
+        )?;
         let meta = file.metadata()?;
         ensure!(
             meta.is_file(),
             tr("Ugyldig prosjektfil", "Invalid project file")
         );
-        file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        (&file).take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
         ensure!(
             bytes.len() <= MAX_BYTES,
             tr("Prosjektfilen er for stor", "Project file too large")
@@ -157,7 +156,7 @@ impl Store {
             doc.undo.len() + doc.redo.len() <= MAX_HISTORY,
             tr("Ugyldig historikk", "Invalid history length")
         );
-        doc.inode = meta.ino();
+        doc.inode = crate::files::identity(&file)?;
         doc.project.validate()?;
         Ok(doc)
     }
@@ -209,7 +208,7 @@ impl Store {
         )?;
         tmp.write_all(&bytes)?;
         tmp.as_file().sync_all()?;
-        doc.inode = tmp.as_file().metadata()?.ino();
+        doc.inode = crate::files::identity(tmp.as_file())?;
         if create {
             tmp.persist_noclobber(&self.path).context(tr(
                 "Kan ikke opprette prosjektet. Velg et nytt filnavn.",

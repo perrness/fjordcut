@@ -4,6 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "$(uname -sm)" == "Darwin arm64" ]]
+windows="${1:-}"
+[[ -z "$windows" || "$windows" == --windows ]]
 base="${CARGO_TARGET_DIR:-target}/fjord-speech"
 mkdir -p "$base"
 base="$(cd "$base" && pwd)"
@@ -31,7 +33,10 @@ fetch Silero-LICENSE.txt 2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb78
 fetch whisper.cpp-1.9.6.tar.gz 7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445 \
     https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz
 
-if [[ -x "$base/whisper-cli" && "$base/whisper-cli" -nt "$0" && -s "$base/whisper.cpp-LICENSE.txt" ]]; then
+name=whisper-cli
+if [[ $windows ]]; then name=whisper-cli.exe; fi
+if [[ -x "$base/$name" && "$base/$name" -nt "$0" && -s "$base/whisper.cpp-LICENSE.txt" ]] &&
+   [[ ! "$windows" || ( -x "$base/whisper-avx2.exe" && "$base/whisper-avx2.exe" -nt "$0" ) ]]; then
     exit 0
 fi
 tar -xf "$base/whisper.cpp-1.9.6.tar.gz" -C "$work"
@@ -41,17 +46,39 @@ export GIT_CEILING_DIRECTORIES="$work"
 # unconditionally. Keep the regular Accelerate CPU kernels and Metal on 13.0.
 export CFLAGS="-ffile-prefix-map=$work=. -Werror=unguarded-availability-new"
 export CXXFLAGS="$CFLAGS"
-cmake -S "$src" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DBUILD_SHARED_LIBS=OFF \
-    -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DGGML_NATIVE=OFF \
-    -DGGML_BLAS=OFF -DGGML_ACCELERATE=ON \
-    -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF
-cmake --build "$work/build" --target whisper-cli --parallel "${JOBS:-4}"
+platform=(-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON)
+if [[ $windows ]]; then
+    platform=(-G Ninja -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86_64
+        -DCMAKE_C_COMPILER=x86_64-w64-mingw32-clang -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-clang++
+        -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres -DCMAKE_EXE_LINKER_FLAGS=-static
+        -DGGML_METAL=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF
+        -DGGML_SSE42=OFF -DGGML_BMI2=OFF)
+fi
+build_recognizer() {
+    local dest="$1" build="$work/$1-build"
+    shift
+    cmake -S "$src" -B "$build" -DCMAKE_BUILD_TYPE=Release \
+        "${platform[@]}" -DBUILD_SHARED_LIBS=OFF \
+        -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DGGML_NATIVE=OFF \
+        -DGGML_BLAS=OFF -DGGML_ACCELERATE=ON \
+        -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF "$@"
+    cmake --build "$build" --target whisper-cli --parallel "${JOBS:-4}"
+    if [[ $windows ]]; then
+        x86_64-w64-mingw32-strip "$build/bin/$name"
+    else
+        /usr/bin/codesign --verify --strict "$build/bin/$name"
+    fi
+    mv "$build/bin/$name" "$base/$dest"
+}
+build_recognizer "$name"
+if [[ $windows ]]; then
+    # Keep the generic x64 program for older CPUs and virtual machines.
+    build_recognizer whisper-avx2.exe -DGGML_SSE42=ON -DGGML_AVX=ON \
+        -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON
+fi
 {
     cat "$src/LICENSE"
     echo "RoPE · Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng (MIT)"
     sed -n '/^This software is available under 2 licenses/,$p' "$src/examples/stb_vorbis.c"
     sed -n '/^This software is available as a choice of the following licenses/,$p' "$src/examples/miniaudio.h"
 } > "$base/whisper.cpp-LICENSE.txt"
-/usr/bin/codesign --verify --strict "$work/build/bin/whisper-cli"
-mv "$work/build/bin/whisper-cli" "$base/whisper-cli"

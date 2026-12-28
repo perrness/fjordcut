@@ -6,9 +6,9 @@ Fjordcut's own code is available under the MIT license in LICENSE. Other compone
 
 Fjordcut starts a separate, replaceable FFmpeg executable with ordinary command-line arguments. It communicates through files and pipes. The editor does not link to FFmpeg libraries. An absolute FJORDCUT_FFMPEG path selects another compatible executable.
 
-The macOS package includes [FFmpeg 9.1](https://ffmpeg.org/), copyright 2000–2026 the FFmpeg developers. This build enables GPL components, including x264 and x265, and is distributed under the GNU General Public License version 2. See FFmpeg.txt for the configuration and upstream notice and Licenses/FFmpeg-GPL-2.txt for the full license. No nonfree components are enabled. The executable was built from unmodified source archives.
+Both packages include [FFmpeg 9.1](https://ffmpeg.org/), copyright 2000–2026 the FFmpeg developers. This build enables GPL components, including x264 and x265, and is distributed under the GNU General Public License version 2. See FFmpeg.txt (in Licenses on Windows) for the configuration and upstream notice and Licenses/FFmpeg-GPL-2.txt for the full license. No nonfree components are enabled. The executable was built from unmodified source archives.
 
-The complete corresponding source is a separate download named **Fjordcut-0.1.5-codec-sources.tar** next to the app in the [same GitHub release](https://github.com/perrness/fjordcut/releases/tag/v0.1.5). It contains all eight upstream source archives, licenses and the build script. Keep this source available alongside the executable if you redistribute it. Changes to GPL-covered components require corresponding changes to the source you provide.
+The complete corresponding source is a separate download named **Fjordcut-0.1.5-codec-sources.tar** for macOS or **Fjordcut-0.1.5-Windows-codec-sources.tar** for Windows next to the app in the [same GitHub release](https://github.com/perrness/fjordcut/releases/tag/v0.1.5). Each archive contains the upstream sources, licenses and the build script. The Windows build also includes FFprobe and zlib. Keep this source available alongside the executable if you redistribute it. Changes to GPL-covered components require corresponding changes to the source you provide.
 
 The executable includes the following libraries. The license texts and patent notices are in Licenses.
 
@@ -19,14 +19,15 @@ The executable includes the following libraries. The license texts and patent no
 - [dav1d](https://code.videolan.org/videolan/dav1d), version 1.6.0
 - [libvpx](https://github.com/webmproject/libvpx), version 1.17.0
 - [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1), version 4.3.0
+- [zlib](https://zlib.net/), version 1.4 on Windows
 
-Apple frameworks are supplied by the operating system. Software licenses do not provide blanket permission for patented technologies, music, video, camera profiles or other third-party content.
+The Windows package includes the LLVM, MinGW-w64 and winpthreads notices under Licenses. Apple frameworks are supplied by the operating system. Software licenses do not provide blanket permission for patented technologies, music, video, camera profiles or other third-party content.
 
 ## Local speech recognition
 
 The application runs [whisper.cpp 1.9.6](https://github.com/ggml-org/whisper.cpp/tree/v1.9.6) as a separate executable. The bundle includes its license and dependency notices in Licenses/whisper.cpp-LICENSE.txt.
 
-Two models are installed in Contents/Resources/Speech. Each is available under the MIT license.
+Two models are installed in Contents/Resources/Speech on Mac and Resources/Speech on Windows. Each is available under the MIT license.
 
 - [OpenAI Whisper large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo), [GGML Q5_0 weights](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-large-v3-turbo-q5_0.bin). See Licenses/Whisper-LICENSE.txt.
 - [Silero VAD](https://github.com/snakers4/silero-vad), [GGML 6.2.0 weights](https://huggingface.co/ggml-org/whisper-vad/blob/main/ggml-silero-v6.2.0.bin). See Licenses/Silero-LICENSE.txt.
@@ -37,4 +38,4 @@ The Mac app includes [Sparkle 2.11.1](https://github.com/sparkle-project/Sparkle
 
 ## Rust and artwork
 
-The app bundle includes Licenses/Crates.txt with the dependency list, notices and font licenses, and Licenses/Rust-library.html with the Rust standard library notices. The icon font is from [Phosphor](https://phosphoricons.com/). The sample uses synthetic images, music and ambience described in [assets/README.md](https://github.com/perrness/fjordcut/blob/v0.1.5/assets/README.md). No camera manufacturer's LUT or hosted agent is included.
+The app bundle includes Licenses/Crates.txt with the dependency list, notices and font licenses, and Licenses/Rust-library.html with the Rust standard library notices. On Windows, [Noto Sans CJK](https://github.com/notofonts/noto-cjk/tree/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans) provides fallback glyphs in the editor and exported subtitles. See Licenses/NotoSansCJK-LICENSE.txt for the SIL Open Font License 1.1. The icon font is from [Phosphor](https://phosphoricons.com/). The sample uses synthetic images, music and ambience described in [assets/README.md](https://github.com/perrness/fjordcut/blob/v0.1.5/assets/README.md). No camera manufacturer's LUT or hosted agent is included.

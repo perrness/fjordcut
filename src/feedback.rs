@@ -450,18 +450,17 @@ fn signal_path(project: &std::path::Path) -> Option<std::path::PathBuf> {
 }
 
 pub(crate) fn listen(project: &std::path::Path) -> Option<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
     let path = signal_path(project)?;
     std::fs::create_dir_all(path.parent()?).ok()?;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
+    let file = crate::files::regular(
+        &path,
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false),
+    )
+    .ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }
@@ -470,15 +469,10 @@ pub(crate) fn listen(project: &std::path::Path) -> Option<std::fs::File> {
 }
 
 pub fn listening(project: &std::path::Path) -> bool {
-    use std::os::unix::fs::OpenOptionsExt;
     let Some(path) = signal_path(project) else {
         return false;
     };
-    let Ok(file) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
+    let Ok(file) = crate::files::regular(&path, std::fs::OpenOptions::new().read(true).write(true))
     else {
         return false;
     };

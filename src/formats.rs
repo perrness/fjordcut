@@ -5,12 +5,31 @@ use crate::{language::tr, media};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env,
-    fs::{self, File},
     hash::{DefaultHasher, Hash, Hasher},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Output, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
 };
+
+#[cfg(not(windows))]
+use crate::media::{Scene, Span};
+#[cfg(not(windows))]
+use std::{
+    fs::{self, File},
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    process::Output,
+};
+
+#[cfg(windows)]
+pub(crate) fn helper(name: &str) -> Result<PathBuf> {
+    let exe = env::current_exe()?;
+    let dir = exe.parent().context("No executable folder")?;
+    let path = dir.join("bin").join(name);
+    ensure!(
+        path.is_file() && !path.is_symlink(),
+        "Missing bin\\{name}. Extract the complete Fjordcut ZIP."
+    );
+    Ok(path)
+}
 
 pub(crate) fn ffmpeg() -> Result<PathBuf> {
     if let Some(path) = env::var_os("FJORDCUT_FFMPEG").map(PathBuf::from) {
@@ -20,35 +39,43 @@ pub(crate) fn ffmpeg() -> Result<PathBuf> {
         );
         return Ok(path);
     }
-    if let Ok(exe) = env::current_exe()
-        && let Some(folder) = exe.parent()
+    #[cfg(windows)]
     {
-        let bundled = folder.join("ffmpeg");
-        if bundled.is_file() {
-            return Ok(bundled);
-        }
-        if matches!(
-            folder.file_name().and_then(|s| s.to_str()),
-            Some("debug" | "release")
-        ) && let Some(parent) = folder.parent()
+        helper("ffmpeg.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(exe) = env::current_exe()
+            && let Some(folder) = exe.parent()
         {
-            let decoder = parent.join("fjord-media/ffmpeg");
-            if decoder.is_file() {
-                return Ok(decoder);
+            let bundled = folder.join("ffmpeg");
+            if bundled.is_file() {
+                return Ok(bundled);
+            }
+            if matches!(
+                folder.file_name().and_then(|s| s.to_str()),
+                Some("debug" | "release")
+            ) && let Some(parent) = folder.parent()
+            {
+                let decoder = parent.join("fjord-media/ffmpeg");
+                if decoder.is_file() {
+                    return Ok(decoder);
+                }
             }
         }
+        let path = PathBuf::from("/opt/homebrew/bin/ffmpeg");
+        ensure!(
+            path.is_file(),
+            tr(
+                "Dette formatet krever FFmpeg. Bygg appen med scripts/build-app.sh.",
+                "This format requires FFmpeg. Build the app with scripts/build-app.sh."
+            )
+        );
+        Ok(path)
     }
-    let path = PathBuf::from("/opt/homebrew/bin/ffmpeg");
-    ensure!(
-        path.is_file(),
-        tr(
-            "Dette formatet krever FFmpeg. Bygg appen med scripts/build-app.sh.",
-            "This format requires FFmpeg. Build the app with scripts/build-app.sh."
-        )
-    );
-    Ok(path)
 }
 
+#[cfg(not(windows))]
 fn cache_file(src: &Path) -> Result<PathBuf> {
     let dir = env::var_os("FJORDCUT_CACHE_DIR")
         .map(PathBuf::from)
@@ -62,12 +89,23 @@ fn cache_file(src: &Path) -> Result<PathBuf> {
 /// Distinguish a recording replaced or updated in place, even when the
 /// .fjord file has not changed. Use the same identity as the media cache.
 pub(crate) fn source_key(src: &Path) -> Result<u64> {
+    #[cfg(windows)]
+    crate::files::local_source(src)?;
     let info = src.metadata()?;
     ensure!(
         info.is_file(),
         tr("Velg en vanlig fil", "Choose a regular file")
     );
     let mut h = DefaultHasher::new();
+    #[cfg(windows)]
+    (
+        src,
+        crate::files::identity_at(src)?,
+        info.len(),
+        info.modified()?,
+    )
+        .hash(&mut h);
+    #[cfg(not(windows))]
     (
         src,
         info.dev(),
@@ -80,6 +118,7 @@ pub(crate) fn source_key(src: &Path) -> Result<u64> {
     Ok(h.finish())
 }
 
+#[cfg(not(windows))]
 fn source(program: &Path, src: &Path) -> Result<Command> {
     let file = File::open(src)?;
     ensure!(
@@ -101,12 +140,14 @@ fn source(program: &Path, src: &Path) -> Result<Command> {
     Ok(cmd)
 }
 
+#[cfg(not(windows))]
 pub(crate) fn prepare(src: &Path) -> Result<PathBuf> {
     prepare_with_progress(src, None)
 }
 
 // Header inspection and conversion both read an already opened source from
 // stdin. Keep stderr off a pipe so a long diagnostic can't block cancellation.
+#[cfg(not(windows))]
 fn capture(cmd: &mut Command, progress: Option<&Progress>) -> Result<Output> {
     let Some(progress) = progress else {
         return Ok(cmd.output()?);
@@ -126,6 +167,7 @@ fn capture(cmd: &mut Command, progress: Option<&Progress>) -> Result<Output> {
     })
 }
 
+#[cfg(not(windows))]
 pub(crate) fn prepare_with_progress(src: &Path, progress: Option<&Progress>) -> Result<PathBuf> {
     let saved = cache_file(src)?;
     if saved.is_file() && !saved.is_symlink() {
@@ -251,19 +293,21 @@ pub(crate) fn prepare_with_progress(src: &Path, progress: Option<&Progress>) -> 
 }
 
 use crate::{
-    media::{Progress, Scene, Span},
+    media::Progress,
     model::{Codec, Quality},
 };
 use std::{
     io::{Read, Seek},
-    os::fd::AsRawFd,
     process::ChildStdin,
     thread,
     time::Duration,
 };
 
-fn encoder() -> Result<Command> {
+pub(crate) fn encoder() -> Result<Command> {
+    #[cfg(not(windows))]
     let mut cmd = Command::new(ffmpeg()?);
+    #[cfg(windows)]
+    let mut cmd = crate::files::background(&ffmpeg()?);
     cmd.args(["-nostdin", "-hide_banner", "-nostats", "-v", "error", "-n"])
         .stdout(Stdio::null());
     Ok(cmd)
@@ -284,7 +328,7 @@ pub(crate) fn wait_for_child(mut child: Child, progress: &Progress) -> std::io::
 
 // A dedicated waiter can interrupt even if a codec blocks the frame writer.
 // Diagnostics go to a temporary file, never to the MCP stdio transport.
-fn run(
+pub(crate) fn run(
     mut cmd: Command,
     progress: &Progress,
     writer: impl FnOnce(ChildStdin) -> Result<u64>,
@@ -316,7 +360,7 @@ fn run(
 pub(crate) fn speech_wav(
     output: &Path,
     progress: &Progress,
-    write: impl FnOnce(i32) -> Result<u64>,
+    write: impl FnOnce(ChildStdin) -> Result<u64>,
 ) -> Result<()> {
     let mut cmd = encoder()?;
     cmd.args([
@@ -336,13 +380,14 @@ pub(crate) fn speech_wav(
         "pcm_s16le",
     ])
     .arg(output);
-    run(cmd, progress, |pipe| write(pipe.as_raw_fd()))?;
+    run(cmd, progress, write)?;
     Ok(())
 }
 
 // Feed only unscaled camera PCM to FFmpeg. Several moderate tempo
 // adjustments keep pitch stable and avoid the sample skipping of a single
 // atempo stage above 2. The tail lets the windowed filter drain short clips.
+#[cfg(not(windows))]
 pub(crate) fn tempo(
     src: &Path,
     output: &Path,
@@ -386,6 +431,7 @@ pub(crate) fn tempo(
     Ok(())
 }
 
+#[cfg(not(windows))]
 pub(crate) fn remux(src: &Path, output: &Path, progress: &Progress) -> Result<()> {
     let mut cmd = encoder()?;
     cmd.arg("-i")
@@ -396,6 +442,7 @@ pub(crate) fn remux(src: &Path, output: &Path, progress: &Progress) -> Result<()
     Ok(())
 }
 
+#[cfg(not(windows))]
 pub(crate) fn encode(
     scene: &Scene,
     size: (u32, u32),
@@ -456,14 +503,70 @@ pub(crate) fn encode(
         cmd.args(["-f", "s16le", "-ar", "48000", "-ac", "2", "-i"])
             .arg(pcm);
     }
+    configure_output(&mut cmd, codec, quality, audio, output)?;
+    cmd.arg(output);
+    run(cmd, progress, |input| {
+        if audio_only {
+            return Ok(0);
+        }
+        let base = if audio { 0.08 } else { 0. };
+        scene.stream(
+            input.as_raw_fd(),
+            false,
+            ten_bit,
+            Span(progress, base, 1. - base),
+        )
+    })
+}
+
+pub(crate) fn configure_output(
+    cmd: &mut Command,
+    codec: Codec,
+    quality: Quality,
+    audio: bool,
+    output: &Path,
+) -> Result<()> {
+    let audio_only = codec.audio_only();
     let (crf, q, bitrate) = match quality {
         Quality::Compact => ("37", "7", "128k"),
         Quality::Balanced => ("24", "4", "192k"),
         Quality::High => ("17", "2", "256k"),
-        Quality::Youtube => anyhow::bail!("YouTube requires H.264 MP4"),
+        Quality::Youtube => ("17", "2", "320k"),
     };
     let mp4 = media::extension(output) == "mp4";
     match codec {
+        #[cfg(windows)]
+        Codec::H264 | Codec::Hevc10 => {
+            let hevc = codec == Codec::Hevc10;
+            cmd.args(if hevc {
+                ["-c:v", "libx265", "-pix_fmt", "yuv420p10le"]
+            } else {
+                ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+            });
+            cmd.args(["-preset", "veryfast"]);
+            if quality != Quality::Youtube {
+                let value = match quality {
+                    Quality::Compact => "26",
+                    Quality::Balanced => "19",
+                    _ => "15",
+                };
+                cmd.args(["-crf", value]);
+            }
+            if hevc && media::extension(output) != "mkv" {
+                cmd.args(["-tag:v", "hvc1"]);
+            }
+        }
+        #[cfg(windows)]
+        Codec::Prores422 | Codec::ProresHq => {
+            cmd.args([
+                "-c:v",
+                "prores_ks",
+                "-pix_fmt",
+                "yuv422p10le",
+                "-profile:v",
+                if codec == Codec::ProresHq { "3" } else { "2" },
+            ]);
+        }
         Codec::Vp9 => {
             cmd.args([
                 "-c:v",
@@ -519,28 +622,21 @@ pub(crate) fn encode(
             Codec::Flac => "flac",
             Codec::Aac => "aac",
             Codec::Mp3 | Codec::Mpeg4 => "libmp3lame",
+            Codec::H264 | Codec::Hevc10 => "aac",
+            Codec::Prores422 | Codec::ProresHq => "pcm_s16le",
             _ if mp4 => "aac",
             _ => "libopus",
         };
         cmd.args(["-c:a", encoder]);
-        if !matches!(codec, Codec::Wav | Codec::Flac) {
+        if !matches!(
+            codec,
+            Codec::Wav | Codec::Flac | Codec::Prores422 | Codec::ProresHq
+        ) {
             cmd.args(["-b:a", bitrate]);
         }
     }
     if mp4 || codec == Codec::Aac {
         cmd.args(["-movflags", "+faststart"]);
     }
-    cmd.arg(output);
-    run(cmd, progress, |input| {
-        if audio_only {
-            return Ok(0);
-        }
-        let base = if audio { 0.08 } else { 0. };
-        scene.stream(
-            input.as_raw_fd(),
-            false,
-            ten_bit,
-            Span(progress, base, 1. - base),
-        )
-    })
+    Ok(())
 }

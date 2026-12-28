@@ -3,6 +3,7 @@ pub mod color;
 mod cuts;
 pub mod example;
 pub mod feedback;
+mod files;
 mod formats;
 pub mod grading;
 pub mod jobs;

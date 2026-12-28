@@ -61,6 +61,7 @@ impl LookKey {
     }
 }
 
+#[cfg(not(windows))]
 unsafe extern "C" {
     fn fc_scopes_read(pixels: *mut u8, len: usize, ms: *mut i64) -> bool;
 }
@@ -73,15 +74,21 @@ pub struct Measurement {
 }
 
 fn measure(view: View) -> Option<Measurement> {
-    let mut rgba = vec![0u8; 256 * 144 * 4];
-    let mut at = 0;
-    if !unsafe { fc_scopes_read(rgba.as_mut_ptr(), rgba.len(), &mut at) } {
-        return None;
-    }
-    let rgb = image::RgbImage::from_fn(256, 144, |x, y| {
-        let i = (y * 256 + x) as usize * 4;
-        image::Rgb([rgba[i], rgba[i + 1], rgba[i + 2]])
-    });
+    #[cfg(windows)]
+    let (at, rgb) = super::platform::sample()?;
+    #[cfg(not(windows))]
+    let (at, rgb) = {
+        let mut rgba = vec![0u8; 256 * 144 * 4];
+        let mut at = 0;
+        if !unsafe { fc_scopes_read(rgba.as_mut_ptr(), rgba.len(), &mut at) } {
+            return None;
+        }
+        let rgb = image::RgbImage::from_fn(256, 144, |x, y| {
+            let i = (y * 256 + x) as usize * 4;
+            image::Rgb([rgba[i], rgba[i + 1], rgba[i + 2]])
+        });
+        (at, rgb)
+    };
     let graphic = |mode| {
         let image = scopes::chart(&rgb, mode);
         ColorImage::from_rgb(
@@ -175,12 +182,16 @@ impl Workers {
         // Coalesce superseded slider and trim updates instead of queuing
         // expensive AVFoundation graphs behind a fast mouse drag.
         thread::spawn(move || {
+            #[cfg(not(windows))]
             let mut previous: Option<(Request, Scene)> = None;
             while let Ok(mut req) = requests.recv() {
                 while let Ok(latest) = requests.try_recv() {
                     req = latest;
                 }
                 let revision = req.revision;
+                #[cfg(windows)]
+                let scene = Scene::new(&req.project, req.height, req.bypass);
+                #[cfg(not(windows))]
                 let scene = (|| {
                     if let Some((prior, base)) = previous.as_ref()
                         && prior.height == req.height
@@ -192,7 +203,10 @@ impl Workers {
                     }
                     Scene::new(&req.project, req.height, req.bypass)
                 })();
-                previous = scene.as_ref().ok().map(|scene| (req, scene.retain()));
+                #[cfg(not(windows))]
+                {
+                    previous = scene.as_ref().ok().map(|scene| (req, scene.retain()));
+                }
                 if revision == current.load(Ordering::Acquire) {
                     if send.send(Response::Ready(revision, scene)).is_err() {
                         break;

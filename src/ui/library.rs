@@ -77,7 +77,10 @@ impl Editor {
                 Btn::Soft
             },
         )
-        .on_hover_text(tr("Importer medier  ⌘I", "Import media  ⌘I"))
+        .on_hover_text(crate::language::hint!(
+            "Importer medier  ⌘I",
+            "Import media  ⌘I"
+        ))
         .clicked()
         {
             self.perform(|s| s.import_panel(false));
@@ -191,7 +194,7 @@ impl Editor {
             } else if !self.query.is_empty() {
                 tr("Ingen treff", "No results")
             } else if self.category == Category::Text {
-                tr("Legg til tekst med ⌘T", "Add text with ⌘T")
+                crate::language::hint!("Legg til tekst med ⌘T", "Add text with ⌘T")
             } else {
                 tr("Ingen filer her ennå", "No files here yet")
             };
@@ -550,7 +553,10 @@ impl Editor {
                     ui.close();
                     self.perform(|s| s.choose_link(Some(id)));
                 }
-                if ui.button(tr("Vis i Finder", "Show in Finder")).clicked() {
+                if ui
+                    .button(crate::language::hint!("Vis i Finder", "Show in Finder"))
+                    .clicked()
+                {
                     ui.close();
                     if let Ok(m) = self.p.media(id) {
                         platform::reveal(&m.path);

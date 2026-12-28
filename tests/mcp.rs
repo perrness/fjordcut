@@ -1,7 +1,7 @@
 use anyhow::Result;
 use fjordcut::mcp::Server;
 use serde_json::{Value, json};
-use std::{io::Cursor, os::unix::fs::symlink};
+use std::io::Cursor;
 
 fn send(s: &mut Server, messages: &[Value]) -> Result<Vec<Value>> {
     let mut buf = vec![];
@@ -102,7 +102,25 @@ fn root_confines_projects_and_media_including_symlinks() -> Result<()> {
     let other = tempfile::tempdir()?;
     let mut s = Server::new(dir.path())?;
     init(&mut s)?;
-    symlink(other.path(), dir.path().join("alias"))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(other.path(), dir.path().join("alias"))?;
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/j", "alias"])
+            .arg(other.path())
+            .current_dir(dir.path())
+            .status()?;
+        assert!(status.success());
+        for file in [
+            r"C:drive.fjord",
+            "aux.fjord",
+            "media:edit.fjord",
+            r"..\outside.fjord",
+        ] {
+            assert!(call(&mut s, "create_project", json!({"project":file}))["error"].is_string());
+        }
+    }
     for file in ["../no.fjord", "alias/no.fjord", "/tmp/no.fjord", "no.png"] {
         assert!(call(&mut s, "create_project", json!({"project":file}))["error"].is_string());
     }

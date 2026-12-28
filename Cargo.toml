@@ -1,7 +1,7 @@
 [package]
 name = "fjordcut"
 version = "0.1.5"
-description = "A non-destructive video editor and local MCP server for Apple Silicon"
+description = "A non-destructive video editor and local MCP server for macOS and Windows"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -19,12 +19,24 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 libc = "0.2"
 percent-encoding = "2"
 raw-window-handle = "0.6"
-wgpu = { version = "27", default-features = false, features = ["metal"] }
 schemars = "1"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "27", default-features = false, features = ["metal"] }
+
+[target.'cfg(windows)'.dependencies]
+ab_glyph = "0.2"
+clipboard-win = "5"
+cpal = "0.16"
+dunce = "1"
+epaint_default_fonts = "0.33.3"
+rfd = { version = "0.15", default-features = false }
+wgpu = { version = "27", default-features = false, features = ["dx12", "vulkan"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Power", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 cc = "1"

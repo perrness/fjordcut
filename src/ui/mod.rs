@@ -8,16 +8,19 @@ mod library;
 mod markers;
 mod menus;
 mod music;
+#[cfg_attr(windows, path = "windows.rs")]
 mod platform;
 mod reconnect;
 mod review;
 mod scopes;
 #[cfg(feature = "ui-test")]
+#[cfg_attr(windows, path = "windows_smoke.rs")]
 mod smoke;
 mod style;
 mod subtitles;
 mod timeline;
 mod transport;
+#[cfg_attr(windows, path = "windows_updates.rs")]
 mod updates;
 mod workers;
 mod workspace;
@@ -36,23 +39,31 @@ use platform::{Player, panel};
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use workers::{Response, Workers};
 
 pub fn run(path: Option<PathBuf>) -> Result<()> {
+    #[cfg(not(windows))]
     platform::watch_files();
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("Fjordcut")
+        .with_app_id("Fjordcut")
+        .with_inner_size([1360., 860.])
+        .with_min_inner_size([1050., 680.]);
+    #[cfg(windows)]
+    let viewport = viewport.with_icon(eframe::icon_data::from_png_bytes(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/icon.png"
+    )))?);
+    #[cfg(not(windows))]
+    let viewport = viewport
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Fjordcut")
-            .with_app_id("Fjordcut")
-            .with_inner_size([1360., 860.])
-            .with_min_inner_size([1050., 680.])
-            .with_fullsize_content_view(true)
-            .with_titlebar_shown(false)
-            .with_title_shown(false),
+        viewport,
         renderer: eframe::Renderer::Wgpu,
         centered: true,
         ..Default::default()
@@ -96,6 +107,7 @@ struct Editor {
     #[cfg(feature = "ui-test")]
     test: smoke::Test,
     ctx: Context,
+    #[cfg(not(windows))]
     menu_state: Option<(bool, u64)>,
     player: Player,
     workers: Workers,
@@ -209,10 +221,22 @@ impl Preferences {
 pub(crate) fn state_folder() -> PathBuf {
     std::env::var_os("FJORDCUT_STATE_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| home().join("Library/Application Support/Fjordcut"))
+        .unwrap_or_else(|| {
+            #[cfg(windows)]
+            {
+                std::env::var_os("LOCALAPPDATA")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home().join("AppData/Local"))
+                    .join("Fjordcut")
+            }
+            #[cfg(not(windows))]
+            {
+                home().join("Library/Application Support/Fjordcut")
+            }
+        })
 }
 fn home() -> PathBuf {
-    std::env::var_os("HOME")
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .unwrap_or_default()
 }
@@ -237,6 +261,7 @@ impl Editor {
             #[cfg(feature = "ui-test")]
             test: smoke::Test::new(),
             ctx: ctx.clone(),
+            #[cfg(not(windows))]
             menu_state: None,
             player: Player::new(cc)?,
             workers: Workers::new(ctx),
@@ -254,7 +279,7 @@ impl Editor {
             welcome: texture,
             message: None,
             dialog: None,
-            root: home().join("Movies"),
+            root: home().join(if cfg!(windows) { "Videos" } else { "Movies" }),
             head: 0,
             trim_source: None,
             playing: false,
@@ -310,7 +335,9 @@ impl Editor {
             brief: Default::default(),
             subtitles: Default::default(),
         };
-        if let Some(path) = path.or(updates::take_restart_project(&state_folder(), &s.recent))
+        #[cfg(not(windows))]
+        let path = path.or(updates::take_restart_project(&state_folder(), &s.recent));
+        if let Some(path) = path
             && let Err(e) = s.open(&path)
         {
             s.error(e);
@@ -450,8 +477,8 @@ impl Editor {
     fn inode(&self) -> u64 {
         self.store
             .as_ref()
-            .and_then(|s| fs::metadata(&s.path).ok())
-            .map_or(0, |m| m.ino())
+            .and_then(|s| crate::files::identity_at(&s.path).ok())
+            .unwrap_or(0)
     }
     // The release event belongs to the version visible at mouse-down.
     // Let it finish and use the regular revision check when saving the edit.
@@ -499,7 +526,7 @@ impl Editor {
                 });
                 self.accept(snapshot, true);
                 self.notify(if answered {
-                    tr(
+                    crate::language::hint!(
                         "Nytt svar fra agenten   ·   ⇧R",
                         "New reply from your agent   ·   ⇧R",
                     )
@@ -969,6 +996,16 @@ impl Editor {
         }
         let pressed = |k| ctx.input(|i| i.key_pressed(k));
         let mods = ctx.input(|i| i.modifiers);
+        #[cfg(windows)]
+        if mods.command && pressed(Key::W) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        #[cfg(windows)]
+        if mods.command && pressed(Key::Y) {
+            self.perform(|s| s.history(true));
+            return;
+        }
         if pressed(Key::F1) || pressed(Key::Questionmark) || mods.command && pressed(Key::Slash) {
             self.open_guide(!pressed(Key::F1));
             return;
@@ -1044,7 +1081,7 @@ impl Editor {
                 self.add_text();
             }
         }
-        if pressed(Key::B) && !mods.alt && !mods.ctrl {
+        if pressed(Key::B) && !mods.alt && (cfg!(windows) || !mods.ctrl) {
             self.split();
         }
         if pressed(Key::Space) {
@@ -1179,6 +1216,7 @@ impl Editor {
     }
 
     fn update_project(&mut self, ctx: &Context) {
+        #[cfg(not(windows))]
         if !self.importing
             && self.dialog.is_none()
             && !self.pointer_busy()
@@ -1188,6 +1226,7 @@ impl Editor {
         }
         self.watch();
         self.handle_workers();
+        #[cfg(not(windows))]
         self.updates.poll(ctx);
         if self.prefs.automatic_updates && self.updates.due() {
             self.updates.start(&self.workers);
@@ -1231,7 +1270,7 @@ impl Editor {
 impl eframe::App for Editor {
     fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
         self.menu_input(input);
-        #[cfg(feature = "ui-test")]
+        #[cfg(all(feature = "ui-test", not(windows)))]
         self.test_input(_ctx, input);
     }
 
@@ -1246,6 +1285,8 @@ impl eframe::App for Editor {
                 } else {
                     self.workspace(ui, rect);
                 }
+                #[cfg(windows)]
+                self.windows_menu(ui);
                 if self.dialog.is_some() {
                     self.modal(ctx);
                 }
@@ -1253,16 +1294,20 @@ impl eframe::App for Editor {
             });
         self.subtitles
             .update(self.dialog == Some(Dialog::Subtitles));
-        let covered = egui::Popup::is_any_open(ctx)
-            && ctx.memory(|m| {
-                m.areas().visible_layer_ids().iter().any(|id| {
-                    id.order == egui::Order::Foreground
-                        && m.area_rect(id.id)
-                            .is_some_and(|r| r.intersects(self.preview_rect))
-                })
-            });
-        let visible = self.shown && self.dialog.is_none() && self.store.is_some() && !covered;
-        self.player.place(self.preview_rect, visible);
+        #[cfg(not(windows))]
+        {
+            let covered = egui::Popup::is_any_open(ctx)
+                && ctx.memory(|m| {
+                    m.areas().visible_layer_ids().iter().any(|id| {
+                        id.order == egui::Order::Foreground
+                            && m.area_rect(id.id)
+                                .is_some_and(|r| r.intersects(self.preview_rect))
+                    })
+                });
+            let visible = self.shown && self.dialog.is_none() && self.store.is_some() && !covered;
+            self.player.place(self.preview_rect, visible);
+        }
+        #[cfg(not(windows))]
         self.update_menus(ctx);
         #[cfg(feature = "ui-test")]
         self.ui_test(ctx);

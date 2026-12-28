@@ -137,9 +137,12 @@ def cadence(client, root, folder):
         client.call("import_media", project=project, revision=1, paths=[str(movie)])
         client.call("edit_timeline", project=project, revision=2, edits=[dict(op="append", media=1)])
         def levels(path):
-            raw = decode(root/path, "-an", "-vf", "scale=16:8", "-pix_fmt", "gray",
+            # The pattern is neutral. Read the center RGB pixel to avoid
+            # the x86 YUV-to-gray scaler clipping adjacent dark steps.
+            raw = decode(root/path, "-an", "-vf", "scale=16:8", "-pix_fmt", "rgb24",
                          "-fps_mode", "passthrough", "-f", "rawvideo").stdout
-            return list(raw[72::128])
+            assert len(raw) % (128*3) == 0
+            return [sum(raw[i:i+3]) // 3 for i in range(72*3, len(raw), 128*3)]
         expected = levels(movie)
         assert len(expected)==20 and all(a < b for a,b in zip(expected,expected[1:]))
         step = 1000 / Fraction(fps)
