@@ -1,0 +1,8 @@
+/target/
+/dist/
+.DS_Store
+*.fjord
+*.fjord.lock
+*.fjord.history/
+__pycache__/
+*.pyc

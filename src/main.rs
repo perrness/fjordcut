@@ -1,0 +1,98 @@
+use anyhow::{Context, Result, bail};
+use std::{env, io, path::Path};
+
+use fjordcut::{
+    mcp::Server,
+    media,
+    model::{Codec, Quality, Resolution},
+    store::Store,
+};
+
+const USAGE: &str = "Fjordcut — local video editor
+
+  fjordcut [project.fjord]
+  fjordcut mcp --root DIRECTORY
+  fjordcut example DIRECTORY
+  fjordcut inspect PROJECT.fjord
+  fjordcut export PROJECT.fjord OUTPUT [480|720|1080|1440|2160] [CODEC] [compact|balanced|high|youtube]
+
+  YouTube requires H.264 MP4. Default resolution is 1080p. Codec defaults to the first match for OUTPUT.
+  MP4/MOV/MKV: h264, hevc10    MOV: prores422, prores_hq
+  WebM/MKV: vp9               MP4/WebM/MKV: av1
+  AVI: mpeg4                  GIF: gif
+  Audio only: wav, flac, mp3, aac (.m4a)";
+
+fn main() -> Result<()> {
+    fjordcut::language::set_english(true);
+    let args: Vec<_> = env::args()
+        .skip(1)
+        .filter(|s| !s.starts_with("-psn_"))
+        .collect();
+    match args.first().map(String::as_str) {
+        Some("mcp") => {
+            if args.len() != 3 || args[1] != "--root" {
+                bail!("{USAGE}");
+            }
+            Server::new(Path::new(&args[2]))?
+                .run(io::BufReader::new(io::stdin()), io::stdout().lock())
+        }
+        Some("example") if args.len() == 2 => {
+            println!(
+                "{}",
+                fjordcut::example::create(Path::new(&args[1]))?.display()
+            );
+            Ok(())
+        }
+        Some("inspect") if args.len() == 2 => {
+            let snap = Store::new(Path::new(&args[1]))?.load()?;
+            println!("{}", serde_json::to_string_pretty(&snap)?);
+            Ok(())
+        }
+        Some("export") if (3..=6).contains(&args.len()) => {
+            let snap = Store::new(Path::new(&args[1]))?.load()?;
+            let resolution = match args.get(3).map(String::as_str) {
+                Some("480") => Resolution::Sd,
+                Some("1440") => Resolution::Qhd,
+                Some("720") => Resolution::Hd,
+                Some("2160") => Resolution::Uhd,
+                Some("1080") | None => Resolution::FullHd,
+                _ => bail!("{USAGE}"),
+            };
+            let ext = media::extension(Path::new(&args[2]));
+            let codec = if let Some(name) = args.get(4) {
+                serde_json::from_value(serde_json::json!(name)).context(USAGE)?
+            } else {
+                Codec::ALL
+                    .into_iter()
+                    .find(|c| c.extensions().contains(&ext.as_str()))
+                    .context(USAGE)?
+            };
+            let quality: Quality = if let Some(name) = args.get(5) {
+                serde_json::from_value(serde_json::json!(name)).context(USAGE)?
+            } else {
+                Quality::default()
+            };
+            let result = media::export_with_quality(
+                &snap.project,
+                resolution,
+                codec,
+                quality,
+                Path::new(&args[2]),
+                &media::Progress::default(),
+            )
+            .context("Export failed")?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            Ok(())
+        }
+        Some("--version") => {
+            println!("Fjordcut {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Some("--help" | "-h") => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        _ if args.len() <= 1 => fjordcut::ui::run(args.first().map(Into::into)),
+        _ => bail!("{USAGE}"),
+    }
+}

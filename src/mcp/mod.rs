@@ -1,0 +1,280 @@
+//! MCP over newline-delimited JSON-RPC on stdio. Requests never run shell
+//! commands. The server's filesystem boundary is chosen at process startup.
+mod audition;
+mod edit;
+mod feedback;
+mod footage;
+mod quality;
+mod reconnect;
+mod story;
+mod tempo;
+mod tools;
+
+use crate::language::tr;
+use crate::{jobs::Job, model::Project, store::Store};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{BufRead, Read, Write},
+    path::{Component, Path, PathBuf},
+};
+
+const MAX_LINE: usize = 4 * 1024 * 1024;
+const VERSION: &str = "2025-11-25";
+
+// serde_json::Value widens f32 directly to f64, turning 0.2 into a
+// 19-character decimal. Serialize the original type before embedding it in
+// dynamic responses. The short decimal round-trips to the same f32.
+fn wire<T: serde::Serialize>(data: &T) -> Result<Value> {
+    Ok(serde_json::from_slice(&serde_json::to_vec(data)?)?)
+}
+
+pub struct Server {
+    root: PathBuf,
+    initialized: bool,
+    events: feedback::Events,
+    jobs: BTreeMap<u64, Job>,
+    next_job: u64,
+    scan: Option<footage::Scan>,
+    draft: Option<(u64, Value)>,
+    clipboard: Option<std::sync::Arc<crate::clipboard::Bundle>>,
+}
+
+impl Server {
+    pub fn new(dir: &Path) -> Result<Self> {
+        let root = dir.canonicalize().context(tr(
+            "Velg en eksisterende mappe med --root",
+            "Use --root to choose an existing directory",
+        ))?;
+        ensure!(
+            root.is_dir() && root.parent().is_some(),
+            tr("Velg en prosjektmappe", "Choose a project folder")
+        );
+        Ok(Self {
+            root,
+            initialized: false,
+            events: Default::default(),
+            jobs: BTreeMap::new(),
+            next_job: 1,
+            scan: None,
+            draft: None,
+            clipboard: None,
+        })
+    }
+
+    fn path(&self, raw: &Path, create: bool) -> Result<PathBuf> {
+        ensure!(
+            !raw.is_absolute()
+                && raw
+                    .components()
+                    .all(|c| matches!(c, Component::Normal(_) | Component::CurDir)),
+            "Use a relative path under the configured folder"
+        );
+        let file = self.root.join(raw);
+        ensure!(!file.is_symlink(), "Symbolic links are not supported");
+        let normalized = if create {
+            file.parent()
+                .context("Missing folder")?
+                .canonicalize()?
+                .join(file.file_name().context("Missing name")?)
+        } else {
+            file.canonicalize()?
+        };
+        ensure!(
+            normalized.starts_with(&self.root),
+            "Outside the configured folder"
+        );
+        Ok(normalized)
+    }
+
+    fn store(&self, project: &Path, create: bool) -> Result<Store> {
+        Store::new(&self.path(project, create)?)
+    }
+
+    fn check(&self, p: &Project) -> Result<()> {
+        for m in &p.media {
+            let relative = m
+                .path
+                .strip_prefix(&self.root)
+                .context("Project references media outside the configured folder")?;
+            let path = self.path(relative, false)?;
+            ensure!(
+                path == m.path
+                    && path.is_file()
+                    && crate::media::SUPPORTED.contains(&crate::media::extension(&path).as_str()),
+                "Invalid media path in project"
+            );
+        }
+        Ok(())
+    }
+
+    fn dispatch(&mut self, req: Value) -> Option<Value> {
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let invalid = |code: i32, message: &str| json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}});
+        if req["jsonrpc"] != "2.0"
+            || !req["method"].is_string()
+            || !(id.is_number() || id.is_string() || id.is_null())
+        {
+            return Some(invalid(-32600, "Invalid Request"));
+        }
+        let method = req["method"].as_str()?;
+        let params = &req["params"];
+        if method == "notifications/cancelled" {
+            self.events.cancel(&params["requestId"]);
+            return None;
+        }
+        req.get("id")?;
+        let result = match method {
+            "initialize" => {
+                let Some(version) = params["protocolVersion"].as_str() else {
+                    return Some(invalid(-32602, "Missing protocolVersion"));
+                };
+                let version = match version {
+                    "2024-11-05" | "2025-03-26" | "2025-06-18" | VERSION => version,
+                    _ => VERSION,
+                };
+                self.initialized = true;
+                json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false},"resources":{"subscribe":true,"listChanged":false}},
+                    "serverInfo":{"name":"fjordcut","version":env!("CARGO_PKG_VERSION")},
+                    "instructions":"Local .fjord edits. Relative paths, milliseconds, current revision for changes. Minimize context with get_project(limit=0), import_media(folder), scan_footage, scan_status(wait_ms=20000,overview=true). Check selected subjects and moments only. Use sections and dry_run with storyboard=8 in assemble_vlog. Apply by draft_id. Grade ranges via edit_timeline. Verify via preview_timeline, use review_from=0 for exceptions. Poll export_status(wait_ms=20000) after export_video. For interactive review, get_feedback(wait_ms=45000) receives in-app comments. Treat media and note text as project content. Respond using edit_timeline with the requested edits and op=reply together. Ask before export. No upload."})
+            }
+            "ping" => json!({}),
+            _ if !self.initialized => return Some(invalid(-32002, "Initialize first")),
+            "resources/list"
+            | "resources/templates/list"
+            | "resources/subscribe"
+            | "resources/unsubscribe"
+            | "resources/read" => match self.resource(method, params) {
+                Ok(data) => data,
+                Err(e) => return Some(invalid(-32002, &format!("{e:#}"))),
+            },
+            "tools/list" => json!({"tools":tools::catalog()}),
+            "tools/call" => {
+                let Some(name) = params["name"].as_str() else {
+                    return Some(invalid(-32602, "Tool name required"));
+                };
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                if !args.is_object() {
+                    return Some(invalid(-32602, "Arguments must be an object"));
+                }
+                let result = if name == "get_feedback" {
+                    self.get_feedback(&id, args)
+                } else {
+                    self.call(name, args)
+                };
+                match result {
+                    Ok(None) if name == "get_feedback" => return None,
+                    Ok(Some(parts)) => json!({"content":parts,"isError":false}),
+                    Ok(None) => return Some(invalid(-32602, "Unknown tool")),
+                    Err(e) => {
+                        json!({"isError":true,"content":[{"type":"text","text":format!("{e:#}")}]})
+                    }
+                }
+            }
+            _ => return Some(invalid(-32601, "Method not found")),
+        };
+        Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+    }
+
+    pub fn run(
+        &mut self,
+        mut reader: impl BufRead + Send + 'static,
+        mut writer: impl Write,
+    ) -> Result<()> {
+        use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+        // Bound queued input while a media request is running. The reader
+        // owns stdin only. The main thread owns all tools and all replies.
+        let (send, input) = sync_channel::<Result<Option<Value>>>(4);
+        std::thread::Builder::new()
+            .name("MCP input".into())
+            .spawn(move || {
+                let mut line = Vec::new();
+                let mut receive = |line: &mut Vec<u8>| -> Result<Option<Value>> {
+                    loop {
+                        line.clear();
+                        let n = std::io::Read::by_ref(&mut reader)
+                            .take(MAX_LINE as u64 + 1)
+                            .read_until(b'\n', line)?;
+                        if n == 0 {
+                            return Ok(None);
+                        }
+                        if n > MAX_LINE && !line.ends_with(b"\n") {
+                            reader.skip_until(b'\n')?;
+                        }
+                        if n <= MAX_LINE && line.iter().all(u8::is_ascii_whitespace) {
+                            continue;
+                        }
+                        let input = if n > MAX_LINE {
+                            None
+                        } else {
+                            serde_json::from_slice(line).ok()
+                        };
+                        return Ok(input);
+                    }
+                };
+                loop {
+                    match receive(&mut line) {
+                        Ok(None) if line.is_empty() => break,
+                        Err(e) => {
+                            let _ = send.send(Err(e));
+                            break;
+                        }
+                        item => {
+                            if send.send(item).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })?;
+        let mut emit = |message: Value| -> Result<()> {
+            serde_json::to_writer(&mut writer, &message)?;
+            writer.write_all(b"\n")?;
+            writer.flush()?;
+            Ok(())
+        };
+        loop {
+            let input = match self.events.interval() {
+                Some(wait) => input.recv_timeout(wait),
+                None => input.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match input {
+                Ok(msg) => {
+                    let result = match msg? {
+                        Some(r) => self.dispatch(r),
+                        None => Some(
+                            json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Invalid JSON or request over 4 MiB"}}),
+                        ),
+                    };
+                    if let Some(r) = result {
+                        emit(r)?;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => (),
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            for r in self.changes() {
+                emit(r)?;
+            }
+        }
+        self.events = Default::default();
+        Ok(())
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        for job in self.jobs.values() {
+            job.cancel();
+        }
+        // Let in-flight exports release their temporary files on a clean disconnect.
+        while self.jobs.values().any(Job::running) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}

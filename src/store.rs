@@ -1,0 +1,394 @@
+//! Both the UI and MCP use this store. Every saved edit, including undo, has a
+//! new revision. A sibling lock file stays put across atomic project renames.
+use crate::language::tr;
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+use tempfile::NamedTempFile;
+
+use crate::model::Project;
+
+const FORMAT: u32 = 2;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_HISTORY: usize = 40;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Snapshot {
+    #[serde(skip)]
+    pub inode: u64,
+    pub revision: u64,
+    pub project: Project,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Document {
+    #[serde(skip)]
+    inode: u64,
+    format: u32,
+    revision: u64,
+    project: Project,
+    undo: Vec<HistoryEntry>,
+    redo: Vec<HistoryEntry>,
+}
+
+// Version two keeps the current edit as plain JSON. Each undo/redo step
+// is an independent gzip member. Seek, load, autosave and MCP reads need
+// neither to unpack nor to reserialize 40 complete project trees.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum HistoryEntry {
+    Packed(String),
+    V1(Box<Project>),
+}
+
+impl HistoryEntry {
+    fn pack(p: &Project) -> Result<Self> {
+        let bytes = serde_json::to_vec(p)?;
+        ensure!(
+            bytes.len() <= MAX_BYTES,
+            tr("For stort prosjekt", "Project too large")
+        );
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&bytes)?;
+        Ok(Self::Packed(STANDARD.encode(encoder.finish()?)))
+    }
+
+    fn unpack(self) -> Result<Project> {
+        let encoded = match self {
+            Self::V1(project) => return Ok(*project),
+            Self::Packed(s) => s,
+        };
+        let compressed = STANDARD.decode(encoded)?;
+        let mut decoded = Vec::new();
+        GzDecoder::new(compressed.as_slice())
+            .take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut decoded)?;
+        ensure!(
+            decoded.len() <= MAX_BYTES,
+            tr("For stort steg i historikken", "Oversized history entry")
+        );
+        Ok(serde_json::from_slice(&decoded)?)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Store {
+    pub path: PathBuf,
+}
+
+impl Store {
+    pub fn new(path: &Path) -> Result<Self> {
+        ensure!(
+            path.extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case("fjord")),
+            tr("Bruk filtypen .fjord", "Use the .fjord extension")
+        );
+        let path = std::path::absolute(path)?;
+        ensure!(
+            !path.is_symlink(),
+            tr(
+                "Prosjektfilen kan ikke være en symbolsk lenke",
+                "Project files cannot be symbolic links"
+            )
+        );
+        Ok(Self { path })
+    }
+
+    fn lock(&self) -> Result<File> {
+        let lock = self.path.with_extension("fjord.lock");
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(lock)?;
+        file.try_lock().context(tr(
+            "Prosjektet er i bruk akkurat nå. Prøv igjen.",
+            "The project is busy. Please try again.",
+        ))?;
+        Ok(file)
+    }
+
+    fn read(&self) -> Result<Document> {
+        let mut bytes = vec![];
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&self.path)
+            .with_context(|| {
+                crate::language::translated!(
+                    "Kan ikke lese {}",
+                    "Cannot read {}",
+                    self.path.display()
+                )
+            })?;
+        let meta = file.metadata()?;
+        ensure!(
+            meta.is_file(),
+            tr("Ugyldig prosjektfil", "Invalid project file")
+        );
+        file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= MAX_BYTES,
+            tr("Prosjektfilen er for stor", "Project file too large")
+        );
+        let mut doc: Document = serde_json::from_slice(&bytes)
+            .context(tr("Ugyldig Fjordcut-prosjekt", "Invalid Fjordcut project"))?;
+        ensure!(
+            matches!(doc.format, 1 | FORMAT),
+            crate::language::translated!(
+                "Ukjent prosjektversjon {}",
+                "Unknown project version {}",
+                doc.format
+            )
+        );
+        ensure!(
+            doc.undo.len() + doc.redo.len() <= MAX_HISTORY,
+            tr("Ugyldig historikk", "Invalid history length")
+        );
+        doc.inode = meta.ino();
+        doc.project.validate()?;
+        Ok(doc)
+    }
+
+    pub fn load(&self) -> Result<Snapshot> {
+        Ok(self.read()?.snapshot())
+    }
+
+    pub fn create(&self, project: Project) -> Result<Snapshot> {
+        let _lock = self.lock()?;
+        let doc = Document {
+            inode: 0,
+            format: FORMAT,
+            revision: 1,
+            project,
+            undo: vec![],
+            redo: vec![],
+        };
+        self.write(doc, true)
+    }
+
+    fn write(&self, mut doc: Document, create: bool) -> Result<Snapshot> {
+        doc.project.validate()?;
+        doc.format = FORMAT;
+        for entry in doc.undo.iter_mut().chain(&mut doc.redo) {
+            if let HistoryEntry::V1(project) = entry {
+                *entry = HistoryEntry::pack(project)?;
+            }
+        }
+        let bytes = loop {
+            let bytes = serde_json::to_vec(&doc)?;
+            if bytes.len() <= MAX_BYTES {
+                break bytes;
+            }
+            ensure!(
+                !doc.undo.is_empty() || !doc.redo.is_empty(),
+                tr("Prosjektet er for stort", "Project is too large")
+            );
+            if doc.undo.len() > doc.redo.len() {
+                doc.undo.remove(0);
+            } else {
+                doc.redo.remove(0);
+            }
+        };
+        let mut tmp = NamedTempFile::new_in(
+            self.path
+                .parent()
+                .context(tr("Ugyldig mappe", "Invalid folder"))?,
+        )?;
+        tmp.write_all(&bytes)?;
+        tmp.as_file().sync_all()?;
+        doc.inode = tmp.as_file().metadata()?.ino();
+        if create {
+            tmp.persist_noclobber(&self.path).context(tr(
+                "Kan ikke opprette prosjektet. Velg et nytt filnavn.",
+                "Could not create the project. Choose a new file name.",
+            ))?;
+        } else {
+            tmp.persist(&self.path)?;
+        }
+        Ok(doc.snapshot())
+    }
+
+    fn checked(&self, expected: u64) -> Result<Document> {
+        let doc = self.read()?;
+        ensure!(
+            doc.revision == expected,
+            crate::language::translated!(
+                "Prosjektet er endret. Last inn versjon {} før neste endring (du hadde {}).",
+                "Project changed. Load revision {} before editing (you had {}).",
+                doc.revision,
+                expected
+            )
+        );
+        Ok(doc)
+    }
+
+    pub fn save(&self, expected: u64, next: Project) -> Result<Snapshot> {
+        let _lock = self.lock()?;
+        let mut doc = self.checked(expected)?;
+        if next == doc.project {
+            return Ok(doc.snapshot());
+        }
+        doc.undo.push(HistoryEntry::pack(&doc.project)?);
+        if doc.undo.len() > MAX_HISTORY {
+            doc.undo.remove(0);
+        }
+        doc.redo.clear();
+        doc.project = next;
+        doc.advance()?;
+        self.write(doc, false)
+    }
+
+    pub fn history(
+        &self,
+        expected: u64,
+        redo: bool,
+        check: impl FnOnce(&Project) -> Result<()>,
+    ) -> Result<Snapshot> {
+        let _lock = self.lock()?;
+        let mut doc = self.checked(expected)?;
+        let (from, to) = if redo {
+            (&mut doc.redo, &mut doc.undo)
+        } else {
+            (&mut doc.undo, &mut doc.redo)
+        };
+        let restored = from.pop().context(tr(
+            "Ingen flere endringer i denne retningen",
+            "No further history in this direction",
+        ))?;
+        let restored = restored.unpack().context(tr(
+            "Kunne ikke lese steget i historikken",
+            "Could not read this history entry",
+        ))?;
+        restored.validate()?;
+        check(&restored)?;
+        to.push(HistoryEntry::pack(&doc.project)?);
+        doc.project = restored;
+        doc.advance()?;
+        self.write(doc, false)
+    }
+}
+
+impl Document {
+    fn advance(&mut self) -> Result<()> {
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .context(tr("Ugyldig versjon", "Invalid revision"))?;
+        Ok(())
+    }
+
+    fn snapshot(self) -> Snapshot {
+        Snapshot {
+            inode: self.inode,
+            revision: self.revision,
+            project: self.project,
+            can_undo: !self.undo.is_empty(),
+            can_redo: !self.redo.is_empty(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_history_migrates_on_edit_and_survives_reopen() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("old.fjord");
+        let store = Store::new(&path)?;
+        let old = Project::new("Fjell");
+        let current = Project::new("Fjord");
+        let v1 = serde_json::to_vec(&serde_json::json!({
+            "format":1, "revision":8, "project":current,
+            "undo":[&old],"redo":[Project::new("City")]
+        }))?;
+        std::fs::write(&path, &v1)?;
+        let first = store.load()?;
+        assert!(first.can_undo && first.can_redo);
+        assert_eq!(first.project, current);
+        assert_eq!(std::fs::read(&path)?, v1);
+        let next = store.save(8, Project::new("Kyst"))?;
+        assert!(!next.can_redo);
+        let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert_eq!(doc["format"], 2);
+        assert_eq!(doc["project"]["name"], "Kyst");
+        assert!(
+            doc["undo"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e.is_string())
+        );
+        assert_eq!(
+            Store::new(&path)?.history(9, false, |_| Ok(()))?.project,
+            current
+        );
+        assert_eq!(store.history(10, false, |_| Ok(()))?.project, old);
+        assert_eq!(store.history(11, true, |_| Ok(()))?.project, current);
+        Ok(())
+    }
+
+    #[test]
+    fn forty_edits_restore_in_order_and_bad_history_leaves_active_edit_intact() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("timeline.fjord");
+        let store = Store::new(&path)?;
+        let mut snap = store.create(Project::new("0"))?;
+        for n in 1..=42 {
+            snap = store.save(snap.revision, Project::new(&n.to_string()))?;
+        }
+        for n in (2..=41).rev() {
+            snap = store.history(snap.revision, false, |_| Ok(()))?;
+            assert_eq!(snap.project.name, n.to_string());
+        }
+        assert!(!snap.can_undo && snap.can_redo);
+        let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        *raw["redo"].as_array_mut().unwrap().last_mut().unwrap() = serde_json::json!("broken");
+        let bytes = serde_json::to_vec(&raw)?;
+        std::fs::write(&path, &bytes)?;
+        assert!(store.history(snap.revision, true, |_| Ok(())).is_err());
+        assert_eq!(store.load()?.project.name, "2");
+        assert_eq!(std::fs::read(&path)?, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn two_clients_do_not_overwrite_and_history_survives_reopen() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(&dir.path().join("tur.fjord"))?;
+        let start = store.create(Project::new("Fjord"))?;
+        assert!(store.create(Project::new("By")).is_err());
+        let second = Store::new(&store.path)?;
+        let mut a = second.load()?;
+        a.project.fps_milli = 24000;
+        store.save(start.revision, a.project.clone())?;
+        assert!(second.save(a.revision, Project::new("Konflikt")).is_err());
+        let b = second.load()?;
+        assert_eq!(b.project.fps_milli, 24000);
+        let undo = second.history(b.revision, false, |_| Ok(()))?;
+        assert_eq!(undo.project, start.project);
+        assert!(undo.can_redo);
+        let redo = store.history(undo.revision, true, |_| Ok(()))?;
+        assert_eq!(redo.project, b.project);
+        assert_eq!(redo.revision, 4);
+        let mut invalid = redo.project;
+        invalid.fps_milli = 3;
+        assert!(store.save(redo.revision, invalid).is_err());
+        assert_eq!(second.load()?.revision, 4);
+        Ok(())
+    }
+}

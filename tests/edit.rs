@@ -1,0 +1,592 @@
+use anyhow::Result;
+use fjordcut::{color::Look, library::*, model::*};
+
+fn media(name: &str, kind: Kind, duration_ms: Ms) -> Media {
+    Media {
+        path: format!("/tmp/{name}").into(),
+        kind,
+        duration_ms,
+        id: 0,
+        width: 3840,
+        height: 2160,
+        fps: 30.,
+        has_audio: matches!(kind, Kind::Audio | Kind::Video),
+        music: false,
+        prepared: false,
+        sample: None,
+    }
+}
+
+#[test]
+fn speed_aware_split_copies_grade_without_double_fades() -> Result<()> {
+    let mut p = Project::new("Tur");
+    let video = p.import(media("osmo.mov", Kind::Video, 8_000));
+    p.append(video, 1_000, Some(7_000))?;
+    p.clips[0].speed = 2.;
+    p.clips[0].grade = Look::Nordic.grade();
+    p.clips[0].fade_in_ms = 250;
+    p.clips[0].fade_out_ms = 500;
+    assert!(p.split(0).is_err());
+    assert!(p.split(3000).is_err());
+    let b = p.split(1000)?;
+    assert_eq!(p.clips[0].out_ms, 3000);
+    assert_eq!(p.clips[1].in_ms, 3000);
+    assert_eq!(p.position(b), Some(1000));
+    assert_eq!(p.duration(), 3000);
+    assert_eq!(p.clips[0].grade, p.clips[1].grade);
+    assert_eq!(p.clips[0].fade_out_ms + p.clips[1].fade_in_ms, 0);
+    assert_eq!(p.clips[0].fade_in_ms + p.clips[1].fade_out_ms, 750);
+    p.validate()
+}
+
+#[test]
+fn change_speed_after_review_then_cut_at_the_displayed_time() -> Result<()> {
+    use fjordcut::feedback::Target;
+    for speed in [0.25, 0.42, 0.5, 0.75, 1.125, 1.5, 1.9, 2., 2.25, 3.8, 4.] {
+        let mut p = Project::new("Change");
+        p.fps_milli = 30000;
+        let mut camera = media("rate.mp4", Kind::Video, 1000);
+        camera.fps = 60.;
+        let video = p.import(camera);
+        let old = p.append(video, 0, None)?;
+        let point = Target::capture(&p, None, Some(333), None)?;
+        p.comment(point, "From here")?;
+        let span = Target::capture(&p, None, Some(333), Some(334))?;
+        p.comment(span, "One millisecond")?;
+        p.clips[0].speed = speed;
+        let at = p.feedback[0].target.locate(&p).unwrap().at_ms;
+        let mut split = p.clone();
+        let next = split.split(at)?;
+        let reopened: Project = serde_json::from_slice(&serde_json::to_vec(&split)?)?;
+        let mut after = p.clone();
+        after.trim_video_at(at, true)?;
+        let mut before = p;
+        before.trim_video_at(at, false)?;
+        for (project, id, pos) in [
+            (&reopened, next, Some(at)),
+            (&after, old, Some(0)),
+            (&before, old, None),
+        ] {
+            project.validate()?;
+            for n in &project.feedback {
+                assert_eq!(n.target.first.item_id, id);
+                assert!(n.target.last.is_none_or(|a| a.item_id == id));
+                assert_eq!(
+                    n.target.locate(project).map(|s| s.at_ms),
+                    pos,
+                    "rate {speed}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn retimed_cuts_keep_the_playhead_and_source_fraction_after_save_and_trim() -> Result<()> {
+    use fjordcut::feedback::Target;
+    for speed in [0.25, 0.42, 0.5, 0.75, 1.125, 1.5, 2.25, 3.8, 4.] {
+        let mut p = Project::new("Retimed");
+        p.fps_milli = 30000;
+        let mut source = media("slow.mp4", Kind::Video, 3000);
+        source.fps = 60.;
+        let media = p.import(source);
+        let original = p.append(media, 0, None)?;
+        p.clips[0].speed = speed;
+        let end = p.duration();
+        let instants = [0, 332, 333, 334, 366, 367, 368, 530, end - 1];
+        for at in instants {
+            let pin = Target::capture(&p, None, Some(at), None)?;
+            p.comment(pin, "Here")?;
+        }
+        let mut split = p.clone();
+        let right = split.split(333)?;
+        assert_eq!(split.position(right), Some(333), "speed {speed}");
+        let last = split.split(367)?;
+        for c in &split.clips {
+            assert_eq!(c.source_time(0), c.in_ms);
+            assert_eq!(c.source_time(c.duration()), c.out_ms);
+        }
+        assert_eq!(split.position(last), Some(367));
+        let split: Project = serde_json::from_slice(&serde_json::to_vec(&split)?)?;
+        assert_eq!(split.duration(), end);
+        split.validate()?;
+        for (i, at) in instants.into_iter().enumerate() {
+            let pin = &split.feedback[i].target;
+            let expected = if at < 333 {
+                original
+            } else if at < 367 {
+                right
+            } else {
+                last
+            };
+            assert_eq!(pin.first.item_id, expected);
+            assert_eq!(pin.locate(&split).unwrap().at_ms, at);
+            assert_eq!(
+                Target::capture(&split, None, Some(at), None)?.first,
+                pin.first
+            );
+            assert_eq!(
+                pin.first.source_ms(),
+                p.feedback[i].target.first.source_ms()
+            );
+        }
+        for trim_start in [true, false] {
+            let mut edit = p.clone();
+            let boundary = edit.trim_video_at(333, trim_start)?;
+            assert_eq!(boundary, if trim_start { 0 } else { 333 });
+            assert_eq!(edit.duration(), if trim_start { end - 333 } else { 333 });
+            edit.validate()?;
+            for (note, at) in edit.feedback.iter().zip(instants) {
+                let expected = if trim_start {
+                    (at >= 333).then_some(at - 333)
+                } else {
+                    (at < 333).then_some(at)
+                };
+                assert_eq!(note.target.locate(&edit).map(|s| s.at_ms), expected);
+            }
+        }
+        // An opposite-edge trim or a new rate must not lose the pin
+        // at the first retained sample of a fractional source interval.
+        for rate in [speed, 1., 2.] {
+            let mut changed = split.clone();
+            changed.clips[1].out_ms -= 1;
+            changed.clips[1].speed = rate;
+            changed.validate()?;
+            let target = &changed.feedback[2].target;
+            assert_eq!(target.locate(&changed).unwrap().at_ms, 333);
+            assert_eq!(
+                Target::capture(&changed, None, Some(333), None)?.first,
+                target.first
+            );
+        }
+        let mut left = split.clips[0].clone();
+        left.speed = 1.;
+        assert_eq!(left.duration(), left.out_ms - left.in_ms);
+        left.speed = speed;
+        left.out_ms -= 5;
+        assert_eq!(left.duration(), (left.out_ms as f64 / speed).round() as Ms);
+    }
+    Ok(())
+}
+
+#[test]
+fn cutting_on_a_frame_preserves_the_source_after_ripple_and_reopen() -> Result<()> {
+    use fjordcut::feedback::Target;
+    for count in [3, 8, 13, 18, 24] {
+        let mut p = Project::new("Frames");
+        p.fps_milli = 59940;
+        let mut source = media("ramp.mp4", Kind::Video, 334);
+        source.fps = 60000.0 / 1001.;
+        let video = p.import(source);
+        for _ in 0..count {
+            p.append(video, 0, None)?;
+        }
+        let old = p.clips.last().unwrap().id;
+        let at = ((count - 1) * 20 + 1) * 1001;
+        let cut = (at + 30) / 60;
+        let pin = Target::capture(&p, None, Some(cut), None)?;
+        p.comment(pin, "First frame after the cut")?;
+        let duration = p.duration();
+        let right = p.split(cut)?;
+        assert_eq!(p.position(right), Some(cut));
+        assert_eq!(p.duration(), duration);
+        assert_eq!(p.clips.last().unwrap().in_ms, 17);
+        assert_eq!(p.feedback[0].target.locate(&p).unwrap().at_ms, cut);
+        let mut p: Project = serde_json::from_slice(&serde_json::to_vec(&p)?)?;
+        assert_eq!(p.position(right), Some(cut));
+        p.remove(old)?;
+        p.reorder(right, 0)?;
+        assert_eq!(p.feedback[0].target.locate(&p).unwrap().at_ms, 0);
+        assert_eq!(p.clips[0].in_ms, 17);
+        p.clips[0].in_ms = 67;
+        assert_eq!(p.clips[0].duration(), 267);
+        p.clips[0].speed = 2.;
+        assert_eq!(p.clips[0].duration(), 134);
+        p.validate()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn feedback_clock_round_trips_every_millisecond_in_repeated_and_subframe_shots() -> Result<()> {
+    use fjordcut::feedback::Target;
+    for rate in FPS {
+        let fps = match rate {
+            23976 => 24000. / 1001.,
+            29970 => 30000. / 1001.,
+            59940 => 60000. / 1001.,
+            _ => f64::from(rate) / 1000.,
+        };
+        let length = (20000. / fps).round() as Ms;
+        for (count, trim) in [(1, 0), (2, 0), (7, 0), (23, 0), (1, 7), (3, 11)] {
+            let mut p = Project::new("Clock");
+            p.fps_milli = rate;
+            let mut ramp = media("steps.mov", Kind::Video, length);
+            ramp.fps = fps;
+            let video = p.import(ramp);
+            for _ in 0..count {
+                p.append(video, 0, Some(length - trim))?;
+            }
+            let start = p.duration();
+            let left = p.append(video, 0, None)?;
+            let mut last = -1;
+            for t in start..p.duration() {
+                let target = Target::capture(&p, None, Some(t), None)?;
+                let source = target.first.source_ms().unwrap();
+                assert!(
+                    (last..length).contains(&source),
+                    "{rate} {count} {trim} {t}: {last} -> {source}"
+                );
+                assert_eq!(
+                    target.locate(&p).unwrap().at_ms,
+                    t,
+                    "{rate} {count} {trim} {t}"
+                );
+                last = source;
+            }
+            // A split one millisecond after a marked picture must keep
+            // the note on the original occurrence, even after deletion.
+            let at = step_frame(rate, p.duration(), start + 10, 2);
+            p.comment(Target::capture(&p, None, Some(at), None)?, "Keep this")?;
+            let right = p.split(at + 1)?;
+            p.remove(right)?;
+            let target = &p.feedback[0].target;
+            assert_eq!(target.first.item_id, left, "{rate} {count} {trim}");
+            assert_eq!(
+                target.locate(&p).unwrap().at_ms,
+                at,
+                "{rate} {count} {trim}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_cuts_between_frames_keep_every_pinned_picture_on_its_source_clock() -> Result<()> {
+    use fjordcut::feedback::Target;
+    for rate in FPS {
+        let fps = match rate {
+            23976 => 24000. / 1001.,
+            29970 => 30000. / 1001.,
+            59940 => 60000. / 1001.,
+            _ => f64::from(rate) / 1000.,
+        };
+        let (period, ticks) = match rate {
+            23976 => (1001, 24),
+            29970 => (1001, 30),
+            59940 => (1001, 60),
+            _ => (1000, i64::from(rate) / 1000),
+        };
+        let label = |n: i64| (n * period + ticks / 2) / ticks;
+        let mut p = Project::new("Nested");
+        p.fps_milli = rate;
+        let mut source = media("ramp.mp4", Kind::Video, label(20));
+        source.fps = fps;
+        let video = p.import(source);
+        for _ in 0..3 {
+            p.append(video, 0, None)?;
+        }
+        for n in 1..20 {
+            p.comment(
+                Target::capture(&p, None, Some(label(40 + n)), None)?,
+                "Pinned",
+            )?;
+        }
+        if rate == 60000 {
+            // The rounded third shot starts at 666, the next cut at 667.
+            // These consecutive pieces are still one decoded source run.
+            p.split(667)?;
+            p.split(700)?;
+            p.clips[2].grade = Look::Nordic.grade();
+        }
+        // Cut at and between marked pictures, both forwards and backwards.
+        for (n, offset) in [
+            (41, -4),
+            (45, 0),
+            (54, 7),
+            (49, -1),
+            (53, 0),
+            (43, 2),
+            (58, 0),
+            (45, -3),
+            (41, 1),
+        ] {
+            p.split(label(n) + offset)?;
+            for (i, note) in p.feedback.iter().enumerate() {
+                let index = i as i64 + 1;
+                let time = label(40 + index);
+                let target = &note.target;
+                let (_, clip) = p.clip_at(time).unwrap();
+                assert_eq!(target.first.item_id, clip.id, "{rate} {n} {index}");
+                assert_eq!(
+                    target.first.source_ms(),
+                    Some(label(index)),
+                    "{rate} {n} {index}"
+                );
+                assert_eq!(target.locate(&p).unwrap().at_ms, time, "{rate} {n} {index}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn moving_an_isolated_frame_at_the_duration_limit_remains_saveable() -> Result<()> {
+    let mut p = Project::new("Long film");
+    p.fps_milli = 30000;
+    let video = p.import(media("long.mp4", Kind::Video, DAY));
+    p.append(video, 0, Some(667))?;
+    let shot = p.append(video, 0, Some(1000))?;
+    p.append(video, 0, Some(DAY - 1667))?;
+    let rest = p.split(733)?;
+    assert_eq!(p.position(rest), Some(733));
+    assert_eq!(p.duration(), DAY);
+    p.reorder(rest, 3)?;
+    assert!(p.duration() <= DAY);
+    p.validate()?;
+    p.reorder(shot, 0)?;
+    p.validate()
+}
+
+#[test]
+fn filtering_sorting_and_timeline_changes_are_independent() -> Result<()> {
+    let mut p = Project::new("Tur");
+    let a = p.import(media("Z.mov", Kind::Video, 5000));
+    let b = p.import(media("A.mov", Kind::Video, 3000));
+    let fx = p.import(media("bølge.wav", Kind::Audio, 1000));
+    let song = p.import(media("Melodi.m4a", Kind::Audio, 6000));
+    p.classify(song, true)?;
+    assert!(p.classify(a, true).is_err());
+    let ca = p.append(a, 0, None)?;
+    let cb = p.append(b, 0, None)?;
+    p.add_sound(fx, 2900, 0, None)?;
+    p.add_sound(song, 0, 0, None)?;
+    let title = p.add_overlay(None, Some("FJORD".into()), 3100, 2000);
+    let second = p.add_overlay(None, Some("Byen".into()), 100, 1000);
+    let saved = p.clone();
+    assert_eq!(
+        p.library(Category::Text, Sort::Timeline, false, "")[0].id,
+        second
+    );
+    assert_eq!(p.library(Category::Text, Sort::Name, true, "")[0].id, title);
+    assert_eq!(
+        p.library(Category::Sound, Sort::Added, false, "BØ")[0].id,
+        fx
+    );
+    assert_eq!(
+        p.library(Category::Music, Sort::Added, false, "")[0].id,
+        song
+    );
+    assert_eq!(
+        p.library(Category::Video, Sort::Duration, true, "")[0].id,
+        a
+    );
+    assert_eq!(p.library(Category::Video, Sort::Name, false, "")[0].id, b);
+    assert_eq!(p, saved);
+    p.reorder(cb, 0)?;
+    assert_eq!(p.position(ca), Some(3000));
+    assert_eq!(p.position(title), Some(3100));
+    assert_eq!(p.sounds[0].at_ms, 2900);
+    p.remove(cb)?;
+    assert_eq!(p.position(ca), Some(0));
+    assert_eq!(p.duration(), 5000);
+    p.validate()
+}
+
+#[test]
+fn excessive_import_preserves_edit_and_library() -> Result<()> {
+    let mut p = Project::new("Day");
+    let long = p.import(media("long.mov", Kind::Video, 18 * 3_600_000));
+    let other = p.import(media("other.mov", Kind::Video, 7 * 3_600_000));
+    p.append(long, 0, None)?;
+    let before = p.clone();
+    assert!(p.append(other, 0, None).is_err());
+    assert_eq!(p, before);
+    p.append(other, 0, Some(6 * 3_600_000))?;
+    assert_eq!(p.duration(), DAY);
+    p.validate()
+}
+
+#[test]
+fn library_tracks_first_occurrence_after_reverse_inserts_and_moves() -> Result<()> {
+    let mut p = Project::new("Repeats");
+    let video = p.import(media("Sky.mov", Kind::Video, 10_000));
+    p.append(video, 0, None)?;
+    let effect = p.import(media("Ping.wav", Kind::Audio, 450));
+    let gif = p.import(media("Bird.gif", Kind::Gif, 240));
+    let late = p.add_sound(effect, 8_000, 0, None)?;
+    let early = p.add_sound(effect, 2_000, 0, None)?;
+    let moved = p.add_overlay(Some(gif), None, 8_000, 500);
+    let first = p.add_overlay(Some(gif), None, 2_000, 500);
+    let selection = |p: &Project, category| {
+        let e = &p.library(category, Sort::Name, false, "")[0];
+        let id = e.first_item_id.unwrap();
+        assert_eq!(p.position(id), e.first_use_ms);
+        (e.first_use_ms.unwrap(), id)
+    };
+    assert_eq!(selection(&p, Category::Sound), (2_000, early));
+    assert_eq!(selection(&p, Category::Graphics), (2_000, first));
+    p.sounds[0].at_ms = 700;
+    p.overlays[0].at_ms = 800;
+    assert_eq!(selection(&p, Category::Sound), (700, late));
+    assert_eq!(selection(&p, Category::Graphics), (800, moved));
+    p.validate()
+}
+
+#[test]
+fn speed_change_that_exceeds_a_day_leaves_other_edits_intact() -> Result<()> {
+    let mut p = Project::new("Timelapse");
+    let id = p.import(media("long.mov", Kind::Video, 7 * 3_600_000));
+    p.append(id, 0, None)?;
+    p.clips[0].grade = Look::Travel.grade();
+    let before = p.clone();
+    let mut next = p.clips[0].clone();
+    next.speed = 0.25;
+    assert!(p.replace_clip(0, next.clone()).is_err());
+    assert_eq!(p, before);
+    next.speed = 0.5;
+    p.replace_clip(0, next)?;
+    assert_eq!(p.duration(), 14 * 3_600_000);
+    assert_eq!(p.clips[0].grade, Look::Travel.grade());
+    p.validate()
+}
+
+#[test]
+fn youtube_target_rate_and_mp4_validation() -> Result<()> {
+    use fjordcut::media::validate_output;
+    let dir = tempfile::tempdir()?;
+    let format = Quality::Youtube;
+    assert_eq!(format.youtube_bitrate(Resolution::Uhd, 30000), 40_000_000);
+    assert_eq!(format.youtube_bitrate(Resolution::Uhd, 59940), 60_000_000);
+    assert_eq!(format.youtube_bitrate(Resolution::FullHd, 23976), 8_000_000);
+    assert_eq!(format.youtube_bitrate(Resolution::Hd, 50000), 7_500_000);
+    assert_eq!(
+        Quality::Balanced.youtube_bitrate(Resolution::FullHd, 25000),
+        0
+    );
+    validate_output(Codec::H264, format, &dir.path().join("trip.mp4"))?;
+    assert!(validate_output(Codec::H264, format, &dir.path().join("trip.mov")).is_err());
+    assert!(validate_output(Codec::Hevc10, format, &dir.path().join("trip.mp4")).is_err());
+    Ok(())
+}
+
+#[test]
+fn same_song_audition_keeps_trim_unless_explicitly_changed() -> Result<()> {
+    use fjordcut::music::Song;
+    let mut p = Project::new("Music");
+    let video = p.import(media("film.mov", Kind::Video, 6500));
+    let first = p.import(media("one.mp3", Kind::Audio, 80000));
+    let second = p.import(media("two.mp3", Kind::Audio, 60000));
+    p.append(video, 0, None)?;
+    p.classify(first, true)?;
+    let id = p.add_sound(first, 700, 12034, Some(16956))?;
+    p.sounds[0].fade_in_ms = 200;
+    p.sounds[0].fade_out_ms = 400;
+    let old = p.clone();
+    let proposal = Song {
+        media: first,
+        replace_id: Some(id),
+        at_ms: None,
+        in_ms: None,
+        duration_ms: None,
+        volume: None,
+    };
+    assert_eq!(proposal.apply(&mut p)?, id);
+    assert_eq!(p.sounds, old.sounds);
+    Song {
+        volume: Some(0.66),
+        ..proposal.clone()
+    }
+    .apply(&mut p)?;
+    assert_eq!(
+        p.sounds[0],
+        Sound {
+            volume: 0.66,
+            ..old.sounds[0].clone()
+        }
+    );
+    Song {
+        media: second,
+        ..proposal.clone()
+    }
+    .apply(&mut p)?;
+    assert_eq!((p.sounds[0].in_ms, p.sounds[0].out_ms), (0, 4922));
+    Song {
+        in_ms: Some(333),
+        ..proposal.clone()
+    }
+    .apply(&mut p)?;
+    assert_eq!((p.sounds[0].in_ms, p.sounds[0].out_ms), (333, 5255));
+    Song {
+        in_ms: Some(0),
+        ..proposal
+    }
+    .apply(&mut p)?;
+    assert_eq!(p.sounds[0].in_ms, 0);
+    p.sounds[0].out_ms = 14_000;
+    let tail = p.sounds[0].clone();
+    Song {
+        media: first,
+        replace_id: Some(id),
+        at_ms: None,
+        in_ms: Some(0),
+        duration_ms: None,
+        volume: Some(0.33),
+    }
+    .apply(&mut p)?;
+    assert_eq!(
+        p.sounds[0],
+        Sound {
+            volume: 0.33,
+            ..tail
+        }
+    );
+    p.validate()
+}
+
+#[test]
+fn step_follows_the_exact_frame_grid_for_long_recordings() -> Result<()> {
+    let mut project = Project::new("Clock");
+    let src = project.import(media("Day.mov", Kind::Video, 5 * 3600000));
+    project.append(src, 0, None)?;
+    for (fps, per_second) in [(23976, 24), (29970, 30), (59940, 60)] {
+        project.fps_milli = fps;
+        let n = 4 * 3600 * per_second;
+        let time = 4 * 3600 * 1001;
+        assert_eq!(
+            step_frame(project.fps_milli, project.duration(), 0, n),
+            time
+        );
+        assert_eq!(
+            step_frame(project.fps_milli, project.duration(), time, -n),
+            0
+        );
+        let mut at = time;
+        for _ in 0..per_second {
+            let next = step_frame(project.fps_milli, project.duration(), at, 1);
+            assert_eq!(
+                step_frame(project.fps_milli, project.duration(), next, -1),
+                at
+            );
+            at = next;
+        }
+        assert_eq!(at, time + 1001);
+    }
+    project.fps_milli = 30000;
+    assert_eq!(step_frame(project.fps_milli, project.duration(), 32, 1), 33);
+    assert_eq!(step_frame(project.fps_milli, project.duration(), 33, 1), 67);
+    assert_eq!(
+        step_frame(project.fps_milli, project.duration(), 67, -1),
+        33
+    );
+    assert_eq!(step_frame(project.fps_milli, project.duration(), 0, -1), 0);
+    project.clips[0].out_ms = 68;
+    assert_eq!(
+        step_frame(project.fps_milli, project.duration(), 68, -1),
+        67
+    );
+    assert_eq!(step_frame(project.fps_milli, project.duration(), 67, 1), 68);
+    Ok(())
+}

@@ -1,0 +1,4 @@
+"NSDocumentsFolderUsageDescription" = "Fjordcut needs access to the project's media and export folder.";
+"NSDesktopFolderUsageDescription" = "Fjordcut needs access to the project's media and export folder.";
+"NSDownloadsFolderUsageDescription" = "Fjordcut needs access to the project's media and export folder.";
+"NSRemovableVolumesUsageDescription" = "Fjordcut needs access to the project's media and export folder.";

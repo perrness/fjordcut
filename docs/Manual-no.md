@@ -1,0 +1,231 @@
+# Håndbok for Fjordcut
+
+## Kom i gang
+
+Lag en kort film før du går løs på en lang reise. Velg Prøv eksempelet på startsiden og en mappe der du kan lagre. Vestlandet er en redigerbar film med fem bilder, tekst, musikk, en GIF og lyd fra en foss.
+
+### Lag ditt eget prosjekt
+
+Legg opptak, musikk og grafikk for én tur i en egen mappe. Lag et nytt prosjekt med ⌘N og lagre .fjord-filen i samme mappe. Dette gjør det enkelt å gi en agent tilgang til akkurat denne turen.
+
+Dra to videoer inn fra Finder. Første import fyller det tomme videosporet. Klikk på prosjektnavnet øverst og velg bildeformat og bildefrekvens. Bruk gjerne samme bildefrekvens som kameraet.
+
+### Lag det første kuttet
+
+Start med mellomrom. Stopp rett før noe interessant skjer og trykk Q for å fjerne den første delen av klippet. Trykk P for å se klippet. Bruk ⌘Z hvis starten ble for brå.
+
+Trykk ⌘E for å lage en film. En MP4-fil med H.264 i 1080p er et praktisk førstevalg. F1 åpner denne håndboken. Tastatursymbolet øverst går rett til hurtigtastene.
+
+## Bibliotek
+
+Trykk ⌘I for å importere flere filer. Velg type under søkefeltet. Søk med ⌘F etter et filnavn eller innholdet i en tittel. Sorter etter navn, varighet, når du importerte eller hvor i filmen et element først er brukt. Pilen snur rekkefølgen. Klippene i filmen blir stående.
+
+### Finn et klipp
+
+Dra i skillelinjen for å gi miniatyrene mer plass. Rutenettet endrer antall kolonner. Dobbeltklikk på skillelinjen for å få tilbake standardbredden. Du kan også velge liste.
+
+Før pekeren over et videokort for å se flere bilder fra opptaket. Klikk på et element som allerede er brukt for å gå til første forekomst. Dobbeltklikk eller bruk pluss for å legge til en kopi på tidslinjen.
+
+### Filer som krever konvertering
+
+Fjordcut prøver først å åpne filen direkte. Ved behov kan FFmpeg lage en lokal arbeidskopi. Det kan kreve både tid og diskplass. Originalen beholdes. Enkelte kodeker, låste filer og spesielle kameraformater må du konvertere på forhånd.
+
+## Klipping
+
+Hovedsporet er sammenhengende og bestemmer filmens lengde. Dra midt på et klipp for å endre rekkefølgen. Dra i kanten for å endre start eller slutt. Andre hovedklipp følger etter. Lyd, lag og merker blir på sine egne tider.
+
+### Finn riktig bilde
+
+Bruk J eller L for å se bakover eller fremover. Flere trykk gir 2× og 4×. Bakovervisningen er lydløs og hopper mellom bilder. K stopper. Bruk piltastene til å gå ett bilde om gangen. ⇧ og en pil flytter ti bilder til siden.
+
+Bruk I og O for å markere starten og slutten på et tidsrom. Trykk P for å spille utvalget eller ⇧P for å gjenta det. Uten markert tidsrom spiller P videoklippet ved spillehodet. Fjern markeringen med ⌥X.
+
+### Del og sett sammen
+
+B deler valgt lyd eller lag under spillehodet, ellers hovedvideoen. Q beholder delen av hovedklippet etter spillehodet. W beholder delen før. Når du flytter lyd eller lag, kan S hjelpe deg å treffe en klippekant.
+
+Velg flere elementer med ⌘-klikk eller en serie med ⇧-klikk. Bruk ⌘C eller ⌘X og deretter ⌘V. Video settes inn ved spillehodet. Valgte lyder og lag beholder avstanden seg imellom. Du kan kopiere mellom prosjekter i samme appøkt.
+
+### Endre hastigheten
+
+Velg et videoklipp og åpne Klipp. Dra Hastighet fra 0,25× til 4×. Kameralyden følger klippet, mens musikk og lydeffekter blir stående på tidslinjen. Dobbeltklikk på skyveknappen for å gå tilbake til 1×.
+
+Ved eksport behandles kameralyden med endret tempo i en midlertidig, ukomprimert fil. Beregn rundt 12 MB per minutt for den delen av filmen. Avspillingen og eksporten bruker ulike metoder for å bevare tonehøyden. Lytt gjennom resultatet ved store endringer.
+
+### Merker
+
+M åpner merker og notater. Skriv inn et kort kapittelnavn og trykk Enter. Klikk et merke for å gå dit og dobbeltklikk for å redigere det. Kopier tider og notater gir en kapittelliste.
+
+## Lag og tekst
+
+Trykk ⌘T for å lage en tittel eller lim inn kort tekst fra Macen på tidslinjen. Endre tekst, stil og varighet i høyre panel. Dra i bildet for å plassere et valgt lag.
+
+### Bilder og animasjoner
+
+Dra en PNG eller en GIF fra biblioteket til tidslinjen. Velg laget og juster størrelse, gjennomsiktighet og inn- eller uttoning. GIF-en går i sløyfe så lenge laget er synlig. Legg inn video først for å gi filmen varighet.
+
+### Bilde i bilde
+
+Slipp en video på Lag eller hold ⌥ når du slipper. Velg om videoen skal dekke hele bildet eller ligge som et mindre bilde over hovedklippet. Gi den egne farger. Du kan skru opp lyden under Lyd. Nye videolag starter uten lyd.
+
+For å la intervjulyden fortsette over et detaljbilde, legg detaljbildet på et lag og behold intervjuet på hovedsporet.
+
+## Lyd og musikk
+
+Importer egen musikk eller lyd du har rett til å bruke. Lydfiler på minst ett minutt havner først under Musikk. Høyreklikk på et kort for å bytte kategori. Kategoriene følger filen overalt i prosjektet.
+
+### Sammenlign to mikser
+
+Sett spillehodet der musikken skal begynne. Du kan også avgrense en ny låt med I og O. Trykk U og velg en lydfil. Låtstart bestemmer hvor i selve låten avspillingen begynner. Juster volumet i samme panel.
+
+A spiller dagens miks. B spiller forslaget, opptil tolv sekunder. Velg om du skal erstatte et musikkspor ved spillehodet eller legge til en ny låt. Ved bytte beholdes starttid og inn- og uttoning så langt låten rekker.
+
+Enter bruker valget og plasserer musikken. Esc avbryter. Du kan angre en endring med ⌘Z. Lengden på videosporet bestemmer hvor mye lyd som kommer med i eksporten.
+
+### Behold stemmer og miljølyd
+
+Høyreklikk på en video i biblioteket for å legge til bare lyden. Velg en lyd på tidslinjen, juster volumet og gi den korte toninger. Lytt til overgangen med ⇧P. En egen lyd på tidslinjen kan deles med B og mikses i flere deler.
+
+## Farger
+
+Velg videoen eller videolaget og trykk 1. Trykk V for å veksle mellom originalfargene og den redigerte versjonen. Dette endrer bare forhåndsvisningen.
+
+### DJI D-Log og D-Log M
+
+Velg pluss ved Kamera-LUT og hent en 3D .cube som stemmer med akkurat kameraet og opptaksprofilen. Sjekk om opptaket er D-Log eller D-Log M. Start med teknisk konvertering til Rec.709. Bruk ingen slik LUT på klipp som allerede har riktig fargerom.
+
+### Balanser bildet
+
+Start nøytralt. Bruk G for å følge bølgeform, RGB-parade og vektorskop mens du justerer eksponering, varme og fargestikk. Målingene er fra et nedskalert, sammensatt SDR-bilde og kan inkludere tekst og lag.
+
+Under Hjul justerer Lift de mørke områdene, Gamma mellomtonene, Gain høylysene og Offset hele bildet. Dra i et hjul for farge og under det for nivå. Under Kurver kan du legge til punkter, dra dem og høyreklikke på et indre punkt for å fjerne det.
+
+### Lag en stil
+
+Bruk en mal eller en palett som utgangspunkt. Skygger i blågrønt og varmere høylys kan binde sammen reisebilder tatt i skiftende vær. Finjuster hvert klipp. Dobbeltklikk på en skyveknapp for å nullstille den.
+
+Lagre verdiene som en mal i prosjektet. ⌘C og ⌥⌘V kopierer også kamera-LUT. Kontroller profilene når du bruker samme mal på flere kameraer. Prosjektet er Rec.709 SDR, også ved 10-bits eksport.
+
+## Agent og svar
+
+Trykk MCP og velg en mappe som inneholder både prosjektet og mediene. Følg oppsettet for din egen Codex- eller Claude Code-klient. Fjordcut starter ingen modell. Det klienten ber om, kan bli sendt til modelltilbyderen.
+
+### Bestill en grovklipp
+
+Velg varighet, rytme og farger og kopier klippeoppdraget til klienten. Beskriv turen, hvilke scener som må være med, og hvilken stemning du vil ha. Be om en arbeidsversjon før større endringer og et bildeark før eksport.
+
+Agenten kan undersøke lokale stikkprøver, velge kapitler og bygge en redigerbar film. Stikkprøver kan overse et kort øyeblikk eller et viktig ord. Sjekk historien, stemmene og rytmen selv.
+
+### Pek rett i bildet
+
+Høyreklikk der du mener og skriv «la dette spille litt lenger». Bruk R for et bilde eller et helt klipp. Marker med I og O før R for å kommentere et tidsrom. ⌘Enter lagrer meldingen i prosjektet. Du kan velge om kommentaren gjelder et lag, ved å markere det før du peker.
+
+En aktiv agent kan hente meldingen via get_feedback og sende svar sammen med endringen. Hvert ventekall varer i opptil 45 sekunder. Hvis agenten har avsluttet, ligger kommentaren i innboksen til neste gang den leser prosjektet.
+
+Åpne samtalene med ⇧R. Et punkt følger samme kildebilde når klippet flyttes. Hvis bildet er klippet bort, blir samtalen merket som frakoblet. ⇧⌘C kopierer en referanse med tid og filnavn hvis du vil sende den manuelt.
+
+## Prosjektfiler
+
+Fjordcut lagrer endringer automatisk. Trykk ⌘S for å lagre med en gang. Prosjektet husker inntil 40 trinn med angre og gjør om. Eldre trinn fjernes når filen nærmer seg grensen på 32 MiB. En kilde eller tidslinje kan være inntil 24 timer.
+
+### Før du prøver en ny versjon
+
+Trykk ⌥⌘S og gi versjonen et navn. Når du gjenoppretter en versjon, kan du angre med ⌘Z. Bruk ⇧⌘S for å lage et annet prosjekt du vil fortsette med ved siden av det første.
+
+### Ta sikkerhetskopi
+
+.fjord-filen inneholder redigeringer og filstier. Kopier også originalene, LUT-ene og mappen med endelsen .fjord.history. Åpner du samme prosjekt på nytt på denne Macen, kan du fortsette fra det siste spillehodet.
+
+Hvis filer er flyttet, trykk på prosjektnavnet og velg å finne manglende filer. Sjekk treffene før du godtar. En enkelt fil kan kobles til igjen fra bibliotekets høyreklikkmeny.
+
+## Eksport
+
+Trykk ⌘E. Sjekk format, størrelse og bildefrekvens. Velg et ledig filnavn med riktig endelse. Eksporten bruker en kopi av prosjektet slik det var da du startet. Du kan fortsette å klippe mens den arbeider.
+
+### Hvor skal filmen vises?
+
+For YouTube kan du velge H.264 i MP4 og kvaliteten YouTube. Dette lager en lokal fil. 1080p er Full HD og 2160p er 4K UHD. Et stående prosjekt bytter om bredde og høyde. En kvadratisk film bruker kortsiden.
+
+HEVC Main 10 gir 10-biters video. ProRes 422 og HQ i MOV egner seg for videre bearbeiding og krever mer lagringsplass. AV1 og VP9 kan ta lang tid. Du kan også eksportere en GIF uten lyd eller bare lydmiksen.
+
+### Kontroller filen
+
+Lett, normal og skarp forhåndsvisning påvirker bare spilleren. Se den eksporterte filmen i full størrelse. Spill spesielt gjennom de første og siste sekundene, overganger og områder der lyd og tale møtes.
+
+## Hurtigtaster
+
+⌘ er Kommando, ⌥ er Tilvalg og ⇧ er Skift. Klikk i tidslinjen når du er ferdig å skrive i et tekstfelt.
+
+### Prosjekt og bibliotek
+
+| Tast | Handling |
+| --- | --- |
+| ⌘N / ⌘O | Nytt prosjekt eller åpne et lagret prosjekt |
+| ⌘I | Importer filer |
+| ⌘F | Søk i biblioteket eller håndboken |
+| ⌘S / ⇧⌘S | Lagre eller lagre en kopi |
+| ⌥⌘S | Lagre og hente arbeidsversjoner |
+| ⌘E | Eksporter filmen eller bare lyden |
+| F1 / ⌘/ | Håndbok eller hurtigtaster |
+
+### Avspilling
+
+| Tast | Handling |
+| --- | --- |
+| Mellomrom | Spill av eller sett på pause |
+| J / K / L | Bakover, stopp, fremover. Gjenta J eller L for 2× og 4× |
+| ← / → | Ett bilde bakover eller fremover |
+| , / . | Ett bilde bakover eller fremover |
+| ⇧← / ⇧→ | Hopp ti bilder |
+| ↑ / ↓ | Forrige eller neste klippepunkt |
+| ⌘← / ⌘→ | Gå til starten eller slutten av filmen |
+| I / O / ⌥X | Sett start, sett slutt, fjern tidsrom |
+| P / ⇧P | Spill av én gang eller gjenta et utvalg |
+| M | Merker og notater |
+| ⇧↑ / ⇧↓ | Forrige eller neste merke |
+
+### Klipping
+
+| Tast | Handling |
+| --- | --- |
+| B / ⌘B | Del ved spillehodet |
+| Q / W | Trim starten eller slutten til spillehodet |
+| S | Slå av og på festing til klippekanter |
+| ⌘-klikk | Velg eller fjern enkeltklipp fra utvalget |
+| ⇧-klikk | Velg flere klipp på rad |
+| ⌘A / ⇧⌘A | Marker alt på tidslinjen eller fjern markering |
+| ⌘C / ⌘X / ⌘V | Kopier, klipp ut eller lim inn |
+| ⌘D | Dupliser utvalget |
+| ⌥⌘V | Lim inn farger og kamera-LUT |
+| ⌘T | Legg til en tittel ved spillehodet |
+| Slett | Fjern markerte elementer fra tidslinjen |
+| ⌘Z / ⇧⌘Z | Angre eller gjør om |
+| + / − / ⌘0 | Zoom inn, ut eller vis hele tidslinjen |
+
+### Visning og farger
+
+| Tast | Handling |
+| --- | --- |
+| F / Esc | Utvid bildet eller gå tilbake |
+| 1 / 2 / 3 | Åpne farger, klipp eller lyd |
+| ⇧1 / ⇧2 | Åpne stil eller fargehjul |
+| ⇧3 / ⇧4 | Åpne kurver eller maler |
+| G | Veksle mellom fargemåling og bibliotek |
+| V | Sammenlign med originalfargene |
+
+### Prøv musikk
+
+| Tast | Handling |
+| --- | --- |
+| U | Åpne eller lukk prøvelytting |
+| A / B | Spill nåværende miks eller ny musikk i panelet |
+| Enter / Esc | Bruk musikken eller avbryt prøvelyttingen |
+
+### Tilbakemelding
+
+| Tast | Handling |
+| --- | --- |
+| R / ⇧R | Skriv til agenten eller vis samtalene |
+| Høyreklikk | Pek på et bestemt sted i bildet |
+| ⌘Enter | Send kommentaren til prosjektets MCP-innboks |
+| ⇧⌘C | Kopier klippreferanse og tid |

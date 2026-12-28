@@ -1,0 +1,332 @@
+"""Only for a build with --features ui-test. All changes use private temp files."""
+from pathlib import Path
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+from workflow import Client, decode
+from formats import frame_pattern, wait
+
+
+def check_bridge(exe, root, folder, client, env):
+    project = str((folder/"bridge.fjord").relative_to(root))
+    client.call("create_project", name="Bridge", project=project)
+    client.call("import_media", project=project, revision=1, paths=["Pocket 4K.mp4","sky.mov"])
+    client.call("edit_timeline",project=project,revision=2,edits=[
+        dict(op="append",media=1), dict(op="append",media=2)])
+    with subprocess.Popen([exe, root/project], env=dict(env,FJORDCUT_SMOKE_MODE="sync")) as gui:
+        start = time.monotonic()
+        while not (folder/"ready").exists():
+            assert gui.poll() is None and time.monotonic()-start<20, "Editor failed to play project"
+            time.sleep(0.05)
+        assert (folder/"ready").read_text()=="3"
+        client.call("edit_timeline",project=project,revision=3,edits=[
+            dict(op="grade",id=0,look="mono"),dict(op="format",name="MCP change")])
+        assert gui.wait(timeout=35)==0, "GUI sync failed"
+    assert (folder/"done").read_text()=="6"
+    snapshot = client.call("get_project",project=project)
+    assert snapshot["revision"] == 6 and snapshot["project"]["name"]=="Bridge"
+    shots=snapshot["project"]["clips"]
+    assert len(shots)==3 and shots[0]["out_ms"]==750 and shots[1]["in_ms"]==750
+    assert shots[0]["grade"]["saturation"]==1
+    assert json.loads((folder/"state/preferences.json").read_text())["english"]
+    print("Pass: MCP grade and rename, desktop undo, desktop split visible over MCP, language saved.",flush=True)
+
+
+def check_feedback(exe, root, folder, client, env):
+    from feedback import background
+    project=str((folder/"review.fjord").relative_to(root))
+    p=dict(project=project)
+    client.call("create_project",**p)
+    client.call("import_media",**p,revision=1,paths=["sky.mov"])
+    client.call("edit_timeline",**p,revision=2,edits=[dict(op="append",media=1,in_ms=100,out_ms=1300)])
+    config=dict(env,FJORDCUT_SMOKE_MODE="feedback",FJORDCUT_STATE_DIR=os.environ["FJORDCUT_STATE_DIR"])
+    seq=background(client,project)
+    with subprocess.Popen([exe,root/project],env=config) as gui:
+        result=json.loads(client.proc.stdout.readline())
+        assert result["id"]==seq and not result["result"]["isError"],result
+        data=json.loads(result["result"]["content"][0]["text"])
+        assert data["revision"]==4,data
+        msg=data["notes"][0]
+        assert msg["text"]=="Litt lenger og litt mer farge" and msg["at_ms"]==610 and msg["source_ms"]==710,msg
+        assert all(abs(a-b)<0.001 for a,b in zip(msg["pin"],[0.73,0.34]))
+        client.call("edit_timeline",**p,revision=data["revision"],edits=[
+            dict(op="trim",id=msg["item_id"],out_ms=1750),
+            dict(op="grade",id=msg["item_id"],saturation=1.16),
+            dict(op="reply",id=msg["id"],text="Holdt litt lenger.")])
+        assert gui.wait(timeout=35)==0
+    after=client.call("get_feedback",**p)
+    first,second=after["notes"]
+    assert first["turns"]==3 and first["text"]=="Takk, ser bra ut."
+    assert second["scope"]=="range" and second["at_ms"]==390 and second["end_ms"]==1270,second
+    print("Pass: delivered the editor's exact frame, pin and request over MCP without clipboard.",flush=True)
+
+
+def check_controls(exe, root, folder, client, env):
+    project=str((folder/"controls.fjord").relative_to(root))
+    client.call("create_project", project=project)
+    client.call("import_media",project=project, revision=1, paths=["sky.mov","music.wav"])
+    client.call("edit_timeline",project=project,revision=2,edits=[dict(op="append",media=1)]*2)
+    subprocess.run([exe,root/project],env=dict(env,FJORDCUT_SMOKE_MODE="controls",
+        FJORDCUT_STATE_DIR=str(folder/"controls-state")),check=True,timeout=40)
+    result=client.call("get_project",project=project)
+    assert result["revision"]==8 and len(result["project"]["clips"])==2
+    audio=result["project"]["sounds"]
+    assert len(audio)==1 and audio[0]["media"]==2 and audio[0]["at_ms"]==450 and audio[0]["out_ms"]==900
+
+
+def check_menus(exe, root, folder, client, env):
+    project=str((folder/"menu.fjord").relative_to(root))
+    client.call("create_project",project=project)
+    client.call("import_media",project=project,revision=1,paths=["sky.mov"])
+    client.call("edit_timeline",project=project,revision=2,edits=[dict(op="append",media=1)])
+    subprocess.run([exe,root/project],env=dict(env,FJORDCUT_SMOKE_MODE="menus",
+        FJORDCUT_STATE_DIR=str(folder/"menu-state")),check=True,timeout=40)
+    assert (folder/"quit-check").read_text()=="pass"
+    result = client.call("get_project",project=project)
+    assert result["project"]["name"]=="Vestavind"
+    assert len(result["project"]["clips"])==2
+
+
+def check_reconnect(exe, root, folder, client, env):
+    project=str((folder/"moved.fjord").relative_to(root))
+    media=folder/"old-location"
+    media.mkdir()
+    paths=[]
+    for leaf in ("sky.mov","music.wav"):
+        target=media/leaf
+        shutil.copyfile(root/leaf,target)
+        paths.append(str(target.relative_to(root)))
+    client.call("create_project", project=project)
+    client.call("import_media",project=project,revision=1,paths=paths)
+    client.call("edit_timeline",project=project,revision=2,edits=[
+        dict(op="append",media=1,out_ms=1333), dict(op="classify",media=2,music=True),
+        dict(op="add_sound",media=2,at_ms=0), dict(op="grade",id=0,look="travel")])
+    media.rename(folder/"new-location")
+    assert client.call("relink_media",project=project)["missing"]==2
+    subprocess.run([exe,root/project],env=dict(env,FJORDCUT_SMOKE_MODE="reconnect",
+        FJORDCUT_STATE_DIR=str(folder/"move-state")),check=True,timeout=40)
+    result=client.call("get_project",project=project)
+    assert result["revision"]==6 and result["duration_ms"]==1333
+    assert all("new-location" in m["path"] for m in result["project"]["media"])
+
+
+def check_clipboard(exe, root, folder, client, env):
+    project = str((folder/"clipboard.fjord").relative_to(root))
+    client.call("create_project", project=project)
+    client.call("import_media", project=project, revision=1, paths=["sky.mov"])
+    client.call("edit_timeline",project=project,revision=2,edits=[
+        *[dict(op="append",media=1,out_ms=1000) for _ in range(3)],
+        dict(op="grade",id=2,look="travel")])
+    for mode in ("clipboard", "resume", "notes"):
+        subprocess.run([exe, root/project],env=dict(env,FJORDCUT_SMOKE_MODE=mode,
+            FJORDCUT_STATE_DIR=str(folder/"travel-state")),check=True,timeout=40)
+    state=client.call("get_project",project=project)
+    assert [c["id"] for c in state["project"]["clips"]]==[2,3,7,8,4]
+    notes = client.call("get_project", project=project, track="markers")
+    assert notes["total"]==1 and notes["markers"][0]["label"]=="Sjekk lyd"
+    assert notes["markers"][0]["at_ms"]==1333
+    assert state["project"]["overlays"][0]["text"]=="Bryggen"
+    assert len(state["project"]["overlays"])==1
+    assert state["project"]["clips"][1]["grade"]["saturation"]==1.2
+    cuts=client.call("project_versions",project=project,action="list")
+    assert cuts["total"]==1 and cuts["versions"][0]["name"]=="Før eksport"
+
+
+def check_drag_conflict(exe, root, folder, client, env):
+    project = str((folder/"conflict.fjord").relative_to(root))
+    client.call("create_project", project=project)
+    client.call("import_media", project=project, revision=1, paths=["sky.mov"])
+    client.call("edit_timeline",project=project,revision=2,edits=[
+        dict(op="append",media=1,out_ms=1000) for _ in range(4)])
+    with subprocess.Popen([exe, root/project], env=dict(env,FJORDCUT_SMOKE_MODE="conflict",
+                          FJORDCUT_STATE_DIR=str(folder/"drag"))) as gui:
+        start = time.monotonic()
+        while not (folder/"dragging").exists():
+            assert gui.poll() is None and time.monotonic()-start<20, "Drag never started"
+            time.sleep(0.05)
+        assert (folder/"dragging").read_text()=="2"
+        client.call("edit_timeline",project=project,revision=3,edits=[dict(op="remove",id=2)])
+        time.sleep(0.8)
+        (folder/"release").touch()
+        assert gui.wait(timeout=35)==0
+    saved=client.call("get_project",project=project)
+    actual=(saved["revision"], [x["id"] for x in saved["project"]["clips"]],
+            (folder/"conflicted").read_text())
+    assert actual==(4,[3,4,5],"true"),actual
+    print("Pass: deleting the dragged clip over MCP leaves remaining clips untouched.",flush=True)
+
+
+def check_uhd60(root,folder,client,source):
+    project=str((folder/"color-cut.fjord").relative_to(root))
+    output=str((folder/"graded.mp4").relative_to(root))
+    client.call("create_project",project=project,fps_milli=60000)
+    client.call("import_media",project=project,revision=1,paths=[str(source.relative_to(root))])
+    result=client.call("edit_timeline",project=project,revision=2,edits=[
+        dict(op="append",media=1,out_ms=1000),dict(op="split",at_ms=500)])
+    right=result["created_ids_by_edit"][1]
+    edited=client.call("edit_timeline",project=project,revision=result["revision"],edits=[
+        dict(op="grade",id=right,look="mono")])
+    job=client.call("export_video",project=project,revision=edited["revision"],output=output,
+                    resolution="uhd",codec="hevc10")
+    status=wait(client,job["job_id"])
+    assert status["status"]=="complete" and status["file"]["frames"]==60,status
+    result=decode(root/output,"-an","-vf","scale=160:90","-pix_fmt","rgb24",
+                  "-fps_mode","passthrough","-f","rawvideo")
+    header=result.stderr.decode().split("Stream mapping:")[0]
+    for field in ["3840x2160","60 fps","hevc (Main 10)","yuv420p10le","Audio: aac"]:
+        assert field in header,header
+    size=160*90*3
+    assert len(result.stdout)==60*size
+    for index in range(60):
+        frame=result.stdout[index*size:(index+1)*size]
+        pixels=[frame[i:i+3] for i in range(0,size,36)]
+        chroma=sum(max(rgb)-min(rgb) for rgb in pixels)/len(pixels)
+        assert (chroma>80 if index<30 else chroma<6),(index,chroma)
+        assert 90 < sum(frame)/size < 165, ("Unexpected luma in test chart",index,sum(frame)/size)
+    print("Pass: 4K60 HEVC Main 10 and AAC, color frames 0–29, monochrome frames 30–59.",flush=True)
+
+
+def bench(exe, root, folder, client, env, count):
+    mov=folder/"Long 4K.mov"
+    source=folder/"Short 4K.mov"
+    multiple=env.get("FJORDCUT_BENCH_60")=="1"
+    clips=int(env.get("FJORDCUT_BENCH_CLIPS","24"))
+    assert 1<=clips<=196
+    def make(*args):
+        subprocess.run([env["FFMPEG"],"-hide_banner","-v","error","-nostdin",*args],
+                       check=True,timeout=120)
+    if multiple:
+        make("-f","lavfi","-i","testsrc2=s=3840x2160:rate=60:d=2",
+             "-f","lavfi","-i","sine=f=440:r=48000:d=2",
+             "-c:v","libx265","-pix_fmt","yuv420p10le","-preset","ultrafast","-tag:v","hvc1",
+             "-x265-params","log-level=error:pools=3:frame-threads=2:keyint=60:bframes=0:scenecut=0",
+             "-color_primaries","bt709","-color_trc","bt709","-colorspace","bt709",
+             "-c:a","pcm_s16le",source)
+    else:
+        # Exactly two seconds of PCM, so looping keeps the frame cadence
+        # independent of AAC encoder delay and padding in the MP4.
+        make("-i",root/"Pocket 4K.mp4","-t","2","-c:v","copy","-tag:v","hvc1",
+             "-c:a","pcm_s16le",source)
+    make("-stream_loop","5","-i",source,"-c","copy","-tag:v","hvc1",mov)
+    project=str((folder/"bench.fjord").relative_to(root))
+    paths=[str(mov.relative_to(root)),"music.wav","sticker.gif"]
+    lut=0
+    if (root/"pocket4.cube").exists():
+        paths.append("pocket4.cube")
+        lut=4
+    if multiple and clips>1:
+        # Independent files and AVURLAssets, all derived from the same short
+        # synthetic source. Keep the total scratch space small.
+        make("-stream_loop",str(clips//2+2),"-i",source,
+             "-c","copy","-tag:v","hvc1","-f","segment","-segment_time","1",
+             "-reset_timestamps","1",folder/"part-%03d.mov")
+        segments=sorted(folder.glob("part-*.mov"))
+        assert len(segments)>=clips-1, (len(segments),clips)
+        start=len(paths)+1
+        paths.extend(str(part.relative_to(root)) for part in segments[:clips-1])
+        edits=[dict(op="append",media=1,out_ms=11000)]
+        edits.extend(dict(op="append",media=start+i) for i in range(clips-1))
+    else:
+        edits=[dict(op="append",media=1,out_ms=11000) for _ in range(clips)]
+    fps=60 if multiple else 30
+    client.call("create_project", name="4K performance",project=project,fps_milli=fps*1000)
+    client.call("import_media", project=project, revision=1, paths=paths)
+    media=client.call("get_project",project=project,compact=False)["project"]["media"]
+    videos=[m for m in media if m["kind"]=="video"]
+    assert len(videos)==(clips if multiple else 1)
+    assert all(m["width"]==3840 and m["height"]==2160 and abs(m["fps"]-fps)<0.2 for m in videos),set(m["fps"] for m in videos)
+    print(f"Playback test, {clips} clips from {len(videos)} synthetic 4K{fps} files",flush=True)
+    edits.extend([dict(op="add_overlay",text="Vestlandet",at_ms=0,duration_ms=11000,style="postcard"),
+                  dict(op="add_overlay",media=3,at_ms=0,duration_ms=11000,width=0.08,x=0.2,y=0.2),
+                  dict(op="add_sound",media=2,at_ms=0,volume=0.1),
+                  dict(op="grade",id=0,look="travel",lut=lut)])
+    client.call("edit_timeline",project=project,revision=2,edits=edits)
+    for run_number in range(count):
+        subprocess.run([exe,root/project],env=dict(env,FJORDCUT_SMOKE_MODE="performance",
+                       FJORDCUT_STATE_DIR=str(folder/f"bench-{run_number}")),check=True,timeout=40)
+        measurements=json.loads((folder/"bench.json").read_text())
+        assert measurements["paused_color"]["count"]==20
+        assert measurements["seek"]["count"]==20
+        assert measurements["timeline_seek"]["count"]==20
+        assert measurements["split_preview"]["count"]==6
+        assert measurements["trim_preview"]["count"]==6
+        # A regression that restarts the decoder can return plausible frames
+        # without advancing. A starving worker can advance but never regrade.
+        live=measurements["live_color"]
+        assert live["playhead_ms"]>=0.9*live["wall_ms"],live
+        assert live["distinct_exposures"]>10,live
+        assert live["rendered_frames"]>=0.8*fps*live["wall_ms"]/1000,live
+    if multiple:
+        check_uhd60(root,folder,client,source)
+
+
+def run(exe, root, command, count):
+    with Client(exe,root) as c, tempfile.TemporaryDirectory(dir=root) as scratch:
+        folder=Path(scratch)
+        env=dict(os.environ,FJORDCUT_STATE_DIR=str(folder/"state"),FJORDCUT_SMOKE_DIR=scratch)
+        if command in ("gestures","all"):
+            project=str((folder/"gestures.fjord").relative_to(root))
+            c.call("create_project",name="Test window", project=project)
+            c.call("import_media",project=project,revision=1,paths=["Pocket 4K.mp4","sky.mov"])
+            c.call("edit_timeline",project=project,revision=2,edits=[
+                dict(op="append",media=1),dict(op="append",media=2)])
+            subprocess.run([exe,root/project],env=dict(env,FJORDCUT_SMOKE_MODE="gestures",
+                           FJORDCUT_STATE_DIR=str(folder/"gestures")),check=True,timeout=40)
+            doc=c.call("get_project",project=project)["project"]
+            assert [clip["media"] for clip in doc["clips"]]==[1,2,1]
+            grade = doc["clips"][0]["grade"]
+            assert grade["saturation"]>1.0 and grade["wheels"]["lift"]["y"]>0.2
+            assert len(grade["curves"]["master"])==5 and doc["presets"]["Arctic light"]==grade
+            assert abs(doc["clips"][0]["out_ms"]-1500)<20
+            assert len(doc["overlays"])==1
+            layer=doc["overlays"][0]
+            # Default-muted layers omit volume on disk and over the wire.
+            assert abs(layer["width"]-0.34)<0.01 and "volume" not in layer
+            assert layer["grade"]!=grade and layer["grade"]["saturation"]>1.0
+        if command in ("library","all"):
+            project=str((folder/"library.fjord").relative_to(root))
+            c.call("create_project",project=project)
+            c.call("import_media",project=project,revision=1,paths=["sky.mov","bell.wav"])
+            c.call("edit_timeline",project=project,revision=2,edits=[
+                *[dict(op="append",media=1)]*5,dict(op="add_sound",media=2,at_ms=2000)])
+            subprocess.run([exe,root/project],env=dict(env,FJORDCUT_SMOKE_MODE="library",
+                           FJORDCUT_STATE_DIR=str(folder/"library-state")),check=True,timeout=40)
+            sounds=c.call("get_project",project=project,track="sounds")["sounds"]
+            assert [s["at_ms"] for s in sounds]==[2000,8000], sounds
+            print("Pass: click jumps to first use, double-click inserts a copy at the previous playhead.",flush=True)
+        if command in ("feedback","all"):
+            check_feedback(exe,root,folder,c,env)
+        if command in ("controls","all"):
+            check_controls(exe,root,folder,c,env)
+        if command in ("frames","all"):
+            movie=folder/"steps.mp4"
+            project=movie.with_suffix(".fjord")
+            args=dict(project=str(project.relative_to(root)))
+            frame_pattern(movie, "60000/1001")
+            c.call("create_project", **args, fps_milli=59940)
+            c.call("import_media", **args, revision=1, paths=[str(movie.relative_to(root))])
+            c.call("edit_timeline", **args, revision=2, edits=[dict(op="append",media=1)]*3)
+            subprocess.run([exe,project],env=dict(env,FJORDCUT_SMOKE_MODE="frames",
+                           FJORDCUT_STATE_DIR=str(folder/"frames-state")),check=True,timeout=40)
+            assert c.call("get_project",**args,limit=0)["revision"]==3
+        if command in ("menus","all"):
+            check_menus(exe,root,folder,c,env)
+        if command in ("reconnect","all"):
+            check_reconnect(exe,root,folder,c,env)
+        if command in ("clipboard","all"):
+            check_clipboard(exe,root,folder,c,env)
+        if command in ("conflict","all"):
+            check_drag_conflict(exe,root,folder,c,env)
+        if command in ("sync","all"):
+            check_bridge(exe,root,folder,c,env)
+        if command in ("bench","all"):
+            bench(exe,root,folder,c,env,count)
+
+
+if __name__=="__main__":
+    run(Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve(),sys.argv[3],int(sys.argv[4]))

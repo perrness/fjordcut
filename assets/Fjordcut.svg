@@ -1,0 +1,20 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="base" x1="0" y1="0" x2="0.55" y2="1">
+      <stop stop-color="#26364a"/><stop offset=".58" stop-color="#12202e"/><stop offset="1" stop-color="#070f1b"/>
+    </linearGradient>
+    <linearGradient id="fjord" x1="0.1" y1="0.95" x2=".8" y2="0">
+      <stop stop-color="#1bcfbc"/><stop offset="1" stop-color="#97ffe3"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#6f99ff"/><stop offset="1" stop-color="#c1e8ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="107" width="824" height="824" rx="190" fill="#000" opacity=".16"/>
+  <rect x="100" y="100" width="824" height="824" rx="190" fill="url(#base)" stroke="#4c5969" stroke-width="4"/>
+  <g stroke-linejoin="round" stroke-width="23">
+    <path d="M184 770L438 262H580L326 770Z" stroke="url(#fjord)" fill="url(#fjord)"/>
+    <path d="M492 565L643 262H785L634 565Z" stroke="url(#sky)" fill="url(#sky)"/>
+    <path d="M390 770L458 633H600L532 770Z" stroke="#6897ec" fill="#6897ec"/>
+  </g>
+</svg>

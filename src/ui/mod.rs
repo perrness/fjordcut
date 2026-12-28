@@ -1,0 +1,1271 @@
+mod brief;
+mod chrome;
+mod edit;
+mod grading;
+mod guide;
+mod inspector;
+mod library;
+mod markers;
+mod menus;
+mod music;
+mod platform;
+mod reconnect;
+mod review;
+mod scopes;
+#[cfg(feature = "ui-test")]
+mod smoke;
+mod style;
+mod timeline;
+mod transport;
+mod workers;
+mod workspace;
+
+use crate::language::tr;
+use crate::{
+    jobs::{Job, Status},
+    library::{Category, Sort},
+    media,
+    model::*,
+    store::{Snapshot, Store},
+};
+use anyhow::{Context as _, Result, ensure};
+use eframe::egui::{self, Context, Key, Rect, TextureHandle, TextureOptions, ViewportCommand};
+use platform::{Player, panel};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use workers::{Response, Workers};
+
+pub fn run(path: Option<PathBuf>) -> Result<()> {
+    platform::watch_files();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Fjordcut")
+            .with_app_id("Fjordcut")
+            .with_inner_size([1360., 860.])
+            .with_min_inner_size([1050., 680.])
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false),
+        renderer: eframe::Renderer::Wgpu,
+        centered: true,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Fjordcut",
+        options,
+        Box::new(move |cc| Ok(Box::new(Editor::new(cc, path)?))),
+    )
+    .map_err(|e| {
+        anyhow::anyhow!(crate::language::translated!(
+            "Kunne ikke åpne Fjordcut: {e}",
+            "Could not open Fjordcut: {e}"
+        ))
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Dialog {
+    Export,
+    Help,
+    Connect,
+    Project,
+    Versions,
+    Markers,
+    Feedback,
+    Links,
+    Conflict,
+    Close,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Grade,
+    Picture,
+    Audio,
+}
+
+struct Editor {
+    #[cfg(feature = "ui-test")]
+    test: smoke::Test,
+    ctx: Context,
+    menu_state: Option<(bool, u64)>,
+    player: Player,
+    workers: Workers,
+    p: Project,
+    store: Option<Store>,
+    revision: u64,
+    can_undo: bool,
+    can_redo: bool,
+    saved_inode: u64,
+    watch_at: Instant,
+    dirty: bool,
+    changed_at: Instant,
+    recent: Vec<PathBuf>,
+    welcome: TextureHandle,
+    message: Option<(Instant, String, bool)>,
+    dialog: Option<Dialog>,
+    root: PathBuf,
+    head: Ms,
+    trim_source: Option<Ms>,
+    playing: bool,
+    transport: transport::Transport,
+    search_requested: bool,
+    shown: bool,
+    loading: bool,
+    load_started: Instant,
+    preview_error: Option<String>,
+    preview_rect: Rect,
+    quality: u32,
+    bypass: bool,
+    focus_viewer: bool,
+    caption: Option<(Id, String)>,
+    originals: HashMap<PathBuf, egui::ColorImage>,
+    selected: Option<Id>,
+    extra: std::collections::BTreeSet<Id>,
+    clipboard: edit::Clipboard,
+    workspace: workspace::Workspace,
+    notes: markers::Notes,
+    review: review::Review,
+    music: Option<music::Panel>,
+    guide: guide::Guide,
+    links: reconnect::Links,
+    show_links: bool,
+    tab: Tab,
+    color_panel: grading::ColorPanel,
+    scopes: scopes::Panel,
+    focused: Option<Id>,
+    library_click: Option<(Id, Ms)>,
+    query: String,
+    category: Category,
+    sort: Sort,
+    reverse: bool,
+    importing: bool,
+    import_file: Option<(String, usize, usize)>,
+    apply_lut_to: Option<Id>,
+    thumbs: HashMap<(PathBuf, Ms), TextureHandle>,
+    waves: HashMap<PathBuf, Vec<f32>>,
+    asked: HashSet<(PathBuf, Ms)>,
+    thumb_order: std::collections::VecDeque<(PathBuf, Ms)>,
+    skim_request: Option<(Id, Ms)>,
+    skim_frame: Option<(PathBuf, TextureHandle)>,
+    looks: HashMap<workers::LookKey, Vec<TextureHandle>>,
+    pending_looks: Option<workers::LookKey>,
+    rail: timeline::Rail,
+    prefs: Preferences,
+    render: Option<Job>,
+    resolution: Resolution,
+    codec: Codec,
+    container: &'static str,
+    export_quality: Quality,
+    brief: brief::Brief,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Preferences {
+    english: bool,
+    grid: bool,
+    panes: [f32; 3],
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            english: false,
+            grid: true,
+            panes: [0.; 3],
+        }
+    }
+}
+impl Preferences {
+    fn load() -> Self {
+        fs::read(state_folder().join("preferences.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self) -> Result<()> {
+        let dir = state_folder();
+        fs::create_dir_all(&dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+        serde_json::to_writer(&mut tmp, self)?;
+        tmp.persist(dir.join("preferences.json"))?;
+        Ok(())
+    }
+}
+
+pub(crate) fn state_folder() -> PathBuf {
+    std::env::var_os("FJORDCUT_STATE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join("Library/Application Support/Fjordcut"))
+}
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+impl Editor {
+    fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Result<Self> {
+        let prefs = Preferences::load();
+        crate::language::set_english(prefs.english);
+        let ctx = cc.egui_ctx.clone();
+        style::theme(&ctx);
+        let bg = image::load_from_memory(include_bytes!("../../assets/fjord.png"))?.into_rgb8();
+        let texture = ctx.load_texture(
+            "welcome",
+            egui::ColorImage::from_rgb([bg.width() as usize, bg.height() as usize], bg.as_raw()),
+            TextureOptions::LINEAR,
+        );
+        let recent = fs::read(state_folder().join("recent.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let mut s = Self {
+            #[cfg(feature = "ui-test")]
+            test: smoke::Test::new(),
+            ctx: ctx.clone(),
+            menu_state: None,
+            player: Player::new(cc)?,
+            workers: Workers::new(ctx),
+            p: Project::new(tr("Uten navn", "Untitled")),
+            store: None,
+            revision: 0,
+            can_undo: false,
+            can_redo: false,
+            saved_inode: 0,
+            watch_at: Instant::now(),
+            dirty: false,
+            changed_at: Instant::now(),
+            recent,
+            welcome: texture,
+            message: None,
+            dialog: None,
+            root: home().join("Movies"),
+            head: 0,
+            trim_source: None,
+            playing: false,
+            transport: Default::default(),
+            search_requested: false,
+            shown: false,
+            loading: false,
+            load_started: Instant::now(),
+            preview_error: None,
+            preview_rect: Rect::ZERO,
+            quality: 540,
+            bypass: false,
+            focus_viewer: false,
+            caption: None,
+            originals: HashMap::new(),
+            selected: None,
+            extra: Default::default(),
+            clipboard: Default::default(),
+            workspace: Default::default(),
+            notes: Default::default(),
+            review: Default::default(),
+            music: None,
+            guide: Default::default(),
+            links: Default::default(),
+            show_links: false,
+            tab: Tab::Grade,
+            color_panel: Default::default(),
+            scopes: Default::default(),
+            focused: None,
+            library_click: None,
+            query: String::new(),
+            category: Category::All,
+            sort: Sort::Added,
+            reverse: false,
+            importing: false,
+            import_file: None,
+            apply_lut_to: None,
+            thumbs: HashMap::new(),
+            waves: HashMap::new(),
+            asked: HashSet::new(),
+            thumb_order: Default::default(),
+            skim_request: None,
+            skim_frame: None,
+            looks: HashMap::new(),
+            pending_looks: None,
+            rail: Default::default(),
+            prefs,
+            render: None,
+            resolution: Resolution::FullHd,
+            codec: Codec::H264,
+            container: "mp4",
+            export_quality: Quality::Balanced,
+            brief: Default::default(),
+        };
+        if let Some(path) = path
+            && let Err(e) = s.open(&path)
+        {
+            s.error(e);
+        }
+        Ok(s)
+    }
+
+    fn switch_language(&mut self) {
+        self.prefs.english = !self.prefs.english;
+        crate::language::set_english(self.prefs.english);
+        self.perform(|s| s.prefs.save());
+        self.ctx.request_repaint();
+    }
+
+    fn notify(&mut self, text: impl Into<String>) {
+        self.message = Some((Instant::now(), text.into(), false));
+    }
+    fn error(&mut self, error: impl std::fmt::Display) {
+        self.message = Some((Instant::now(), format!("{error:#}"), true));
+    }
+    fn perform(&mut self, task: impl FnOnce(&mut Self) -> Result<()>) {
+        if let Err(e) = task(self) {
+            self.error(e);
+        }
+    }
+
+    fn folder(&self) -> Option<&Path> {
+        self.store.as_ref()?.path.parent()
+    }
+    fn remember(&mut self) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        self.recent.retain(|p| *p != store.path);
+        self.recent.insert(0, store.path.clone());
+        self.recent.truncate(8);
+        let dir = state_folder();
+        if fs::create_dir_all(&dir).is_ok() {
+            let _ = fs::write(
+                dir.join("recent.json"),
+                serde_json::to_vec(&self.recent).unwrap_or_default(),
+            );
+        }
+    }
+
+    fn use_project(&mut self, store: Store, snap: Snapshot) {
+        self.remember_position(true);
+        self.music = None;
+        self.player.load(None, 0, false);
+        self.playing = false;
+        self.transport = Default::default();
+        self.search_requested = false;
+        self.shown = false;
+        self.head = 0;
+        self.trim_source = None;
+        self.rail = Default::default();
+        self.thumbs.clear();
+        self.waves.clear();
+        self.asked.clear();
+        self.thumb_order.clear();
+        self.skim_request = None;
+        self.skim_frame = None;
+        self.looks.clear();
+        self.pending_looks = None;
+        self.originals.clear();
+        self.category = Category::All;
+        self.query.clear();
+        self.focused = None;
+        self.selected = None;
+        self.bypass = false;
+        self.tab = Tab::Grade;
+        self.color_panel = Default::default();
+        self.set_scopes(false);
+        self.dialog = None;
+        self.brief = Default::default();
+        self.links = Default::default();
+        self.review = Default::default();
+        self.show_links = false;
+        self.root = store.path.parent().unwrap().into();
+        self.store = Some(store);
+        self.accept(snap, true);
+        self.restore_position();
+        self.remember();
+    }
+
+    fn accept(&mut self, snap: Snapshot, refresh: bool) {
+        self.p = snap.project;
+        self.revision = snap.revision;
+        self.can_undo = snap.can_undo;
+        self.can_redo = snap.can_redo;
+        self.saved_inode = snap.inode;
+        self.dirty = false;
+        if refresh {
+            self.library_click = None;
+            self.caption = None;
+            self.extra.clear();
+            self.head = self.head.min(self.p.duration());
+            if self.selected.is_none_or(|id| self.p.position(id).is_none()) {
+                self.selected = self.p.clip_at(self.head).map(|(_, c)| c.id);
+            }
+            if self
+                .focused
+                .is_some_and(|id| self.p.media(id).is_err() && self.p.position(id).is_none())
+            {
+                self.focused = None;
+            }
+            self.cache_media();
+            self.refresh();
+        }
+        self.ctx.send_viewport_cmd(ViewportCommand::Title(format!(
+            "{} — Fjordcut",
+            self.p.name
+        )));
+    }
+
+    fn cache_media(&mut self) {
+        if let Some((_, clip)) = self.p.clip_at(self.head) {
+            self.need_media(clip.media);
+        }
+    }
+
+    // Only schedule decoding when a source enters the viewport.
+    fn need_media(&mut self, id: Id) {
+        if let Ok(m) = self.p.media(id) {
+            if matches!(m.kind, Kind::Video | Kind::Image | Kind::Gif)
+                && self.asked.insert((m.path.clone(), 0))
+            {
+                self.workers.thumbnail(m, 0);
+            }
+            if m.has_audio && self.asked.insert((m.path.clone(), -1)) {
+                self.workers.waveform(m);
+            }
+        }
+    }
+
+    fn inode(&self) -> u64 {
+        self.store
+            .as_ref()
+            .and_then(|s| fs::metadata(&s.path).ok())
+            .map_or(0, |m| m.ino())
+    }
+    // The release event belongs to the version visible at mouse-down.
+    // Let it finish and use the regular revision check when saving the edit.
+    fn pointer_busy(&self) -> bool {
+        self.rail.engaged()
+            || self
+                .ctx
+                .input(|i| i.pointer.any_down() || i.pointer.any_released())
+    }
+
+    fn watch(&mut self) {
+        if self.watch_at.elapsed() < Duration::from_millis(600)
+            || self.pointer_busy()
+            || egui::Popup::is_any_open(&self.ctx)
+            || self.ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key { pressed: true, .. }
+                            | egui::Event::Paste(_)
+                            | egui::Event::Copy
+                            | egui::Event::Cut
+                            | egui::Event::Text(_)
+                    )
+                })
+            })
+            || self.dirty
+            || self.importing
+            || self.dialog.is_some_and(|d| d != Dialog::Feedback)
+        {
+            return;
+        }
+        self.watch_at = Instant::now();
+        let Some(store) = &self.store else {
+            return;
+        };
+        let inode = self.inode();
+        if inode == self.saved_inode {
+            return;
+        }
+        match store.load() {
+            Ok(snapshot) => {
+                let answered = snapshot.project.feedback.iter().any(|n| {
+                    n.status == crate::feedback::Status::Answered && !self.p.feedback.contains(n)
+                });
+                self.accept(snapshot, true);
+                self.notify(if answered {
+                    tr(
+                        "Nytt svar fra agenten   ·   ⇧R",
+                        "New reply from your agent   ·   ⇧R",
+                    )
+                } else {
+                    tr(
+                        "Endringene fra den andre klienten er lastet inn",
+                        "Loaded changes from the other client",
+                    )
+                });
+            }
+            Err(e) => {
+                self.saved_inode = inode;
+                self.error(e);
+            }
+        }
+    }
+
+    fn save(&mut self) -> Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        self.p.validate()?;
+        if self.inode() != self.saved_inode {
+            self.dialog = Some(Dialog::Conflict);
+            anyhow::bail!(tr(
+                "Prosjektet er endret utenfra",
+                "Another client changed this project"
+            ));
+        }
+        if let Some(store) = &self.store {
+            let snap = store.save(self.revision, self.p.clone())?;
+            self.accept(snap, false);
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, path: &Path) -> Result<()> {
+        ensure!(
+            !self.importing,
+            tr("Vent til importen er ferdig", "Wait for import to finish")
+        );
+        self.save()?;
+        let store = Store::new(path)?;
+        let snap = store.load()?;
+        self.use_project(store, snap);
+        Ok(())
+    }
+
+    fn open_dialog(&mut self) -> Result<()> {
+        self.pause();
+        if let Some(path) = panel("open", self.folder(), "")?.first() {
+            self.open(path)?;
+        }
+        Ok(())
+    }
+
+    fn create(&mut self, copy: bool, folder: Option<&Path>) -> Result<bool> {
+        self.pause();
+        ensure!(
+            !self.importing,
+            tr("Vent til importen er ferdig", "Wait for import to finish")
+        );
+        if !copy {
+            self.save()?;
+        }
+        let name = if copy {
+            crate::language::translated!("{} kopi.fjord", "{} copy.fjord", self.p.name)
+        } else {
+            tr("Min film.fjord", "My movie.fjord").into()
+        };
+        let Some(path) = panel("save", folder.or(self.folder()), &name)?
+            .into_iter()
+            .next()
+        else {
+            return Ok(false);
+        };
+        let store = Store::new(&path)?;
+        let mut p = if copy {
+            self.p.clone()
+        } else {
+            Project::new(tr("Min film", "My movie"))
+        };
+        p.name = path
+            .file_stem()
+            .and_then(|v| v.to_str())
+            .unwrap_or(tr("Min film", "My movie"))
+            .to_owned();
+        let snap = store.create(p)?;
+        self.use_project(store, snap);
+        Ok(true)
+    }
+
+    fn history(&mut self, redo: bool) -> Result<()> {
+        self.pause();
+        self.save()?;
+        let store = self
+            .store
+            .as_ref()
+            .context(tr("Åpne et prosjekt først", "Open a project first"))?;
+        let snap = store.history(self.revision, redo, |_| Ok(()))?;
+        self.accept(snap, true);
+        Ok(())
+    }
+
+    fn import_panel(&mut self, lut: bool) -> Result<()> {
+        self.pause();
+        let files = panel(if lut { "lut" } else { "import" }, self.folder(), "")?;
+        if files.is_empty() {
+            return Ok(());
+        }
+        self.import(files, lut)
+    }
+
+    fn import(&mut self, files: Vec<PathBuf>, lut: bool) -> Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        ensure!(!self.importing, tr("En import pågår", "Import in progress"));
+        if files.len() == 1 && media::extension(&files[0]) == "fjord" {
+            return self.open(&files[0]);
+        }
+        if self.store.is_none() && !self.create(false, files[0].parent())? {
+            return Ok(());
+        }
+        self.apply_lut_to = if lut { self.selected } else { None };
+        self.importing = true;
+        self.load_started = Instant::now();
+        self.workers.import(files);
+        Ok(())
+    }
+
+    fn handle_workers(&mut self) {
+        while let Ok(msg) = self.workers.output.try_recv() {
+            match msg {
+                Response::Ready(id, scene) if id == self.workers.current() => {
+                    self.loading = false;
+                    match scene {
+                        Ok(scene) => {
+                            if self
+                                .music
+                                .as_mut()
+                                .is_some_and(|m| std::mem::take(&mut m.pending))
+                            {
+                                self.playing = true;
+                            }
+                            self.player.load(
+                                Some(&scene),
+                                self.trim_source.unwrap_or_else(|| {
+                                    self.head.min((self.p.duration() - 1).max(0))
+                                }),
+                                self.playing && self.transport.rate >= 0,
+                            );
+                            if self.playing && self.transport.rate > 1 {
+                                self.player.rate(self.transport.rate);
+                            }
+                            self.shown = true;
+                            self.preview_error = None;
+                        }
+                        Err(e) => {
+                            self.pause();
+                            self.shown = false;
+                            self.preview_error = Some(format!("{e:#}"));
+                        }
+                    }
+                }
+                Response::Ready(..) => (),
+                Response::Review(request, image) => {
+                    if request == self.review.request {
+                        self.review.loading = false;
+                        self.review.poster = image.map(|img| {
+                            self.ctx.load_texture("Review", img, TextureOptions::LINEAR)
+                        });
+                    }
+                }
+                Response::Scopes(m) => self.scopes.received(&self.ctx, *m),
+                Response::Looks(key, images) => {
+                    if self.pending_looks.as_ref() == Some(&key) {
+                        self.pending_looks = None;
+                        let textures = images
+                            .into_iter()
+                            .map(|img| self.ctx.load_texture("look", img, TextureOptions::LINEAR))
+                            .collect();
+                        if self.looks.len() >= 6 {
+                            self.looks.clear();
+                        }
+                        self.looks.insert(key, textures);
+                    }
+                }
+                Response::Thumbnail(path, at, img) => {
+                    if self.p.media.iter().any(|m| m.path == path) {
+                        if at == 0 {
+                            self.originals.insert(path.clone(), img.clone());
+                        }
+                        let texture = self.ctx.load_texture("media", img, TextureOptions::LINEAR);
+                        let key = (path, at);
+                        if !self.thumbs.contains_key(&key) {
+                            self.thumb_order.push_back(key.clone());
+                        }
+                        self.thumbs.insert(key, texture);
+                        while self.thumb_order.len() > 384 {
+                            if let Some(old) = self.thumb_order.pop_front() {
+                                self.asked.remove(&old);
+                                self.thumbs.remove(&old);
+                                if old.1 == 0 {
+                                    self.originals.remove(&old.0);
+                                }
+                            }
+                        }
+                    }
+                }
+                Response::Skim(path, img) => {
+                    self.skim_frame = Some((
+                        path,
+                        self.ctx.load_texture("skim", img, TextureOptions::LINEAR),
+                    ));
+                }
+                Response::Waveform(path, samples) => {
+                    self.waves.insert(path, samples);
+                }
+                Response::Reading(name, index, total) => {
+                    self.import_file = Some((name, index, total))
+                }
+                Response::Example(result) => {
+                    self.importing = false;
+                    self.perform(|s| s.open(&result?));
+                }
+                Response::Connections(result) => {
+                    self.importing = false;
+                    self.perform(|s| {
+                        s.links = result?;
+                        s.show_links = true;
+                        Ok(())
+                    });
+                }
+                Response::Imported(items, mut errors) => {
+                    self.import_file = None;
+                    self.importing = false;
+                    let mut jump = None;
+                    let mut append = self.p.clips.is_empty();
+                    let count = items.len();
+                    for m in items {
+                        let kind = m.kind;
+                        if kind == Kind::Lut {
+                            self.looks.clear();
+                            self.pending_looks = None;
+                        }
+                        let fps = m.fps;
+                        let portrait = m.height > m.width;
+                        let id = self.p.import(m);
+                        self.focused = Some(id);
+                        if append && kind == Kind::Video {
+                            if self.p.clips.is_empty() {
+                                if portrait {
+                                    self.p.aspect = Aspect::Portrait;
+                                }
+                                if let Some(best) = FPS
+                                    .iter()
+                                    .min_by_key(|rate| ((**rate as f64 - fps * 1000.).abs()) as i64)
+                                    && (fps - *best as f64 / 1000.).abs() < 0.1
+                                {
+                                    self.p.fps_milli = *best;
+                                }
+                            }
+                            match self.p.append(id, 0, None) {
+                                Ok(new) => {
+                                    jump.get_or_insert(new);
+                                }
+                                Err(err) => {
+                                    append = false;
+                                    errors.push(format!(
+                                        "{err}. {}",
+                                        tr(
+                                            "De resterende klippene er lagt i biblioteket.",
+                                            "The remaining clips are in the library."
+                                        )
+                                    ));
+                                }
+                            }
+                        } else if kind == Kind::Lut
+                            && let Some(grade) =
+                                self.apply_lut_to.and_then(|id| self.p.grade_mut(id))
+                        {
+                            grade.lut = Some(id);
+                        }
+                    }
+                    self.apply_lut_to = None;
+                    if let Some(id) = jump {
+                        self.select(id, true);
+                    }
+                    if count > 0 {
+                        self.cache_media();
+                        self.change(true);
+                        self.category = Category::All;
+                        self.query.clear();
+                        self.notify(crate::language::translated!(
+                            "{count} filer importert",
+                            "Imported {count} files"
+                        ));
+                    }
+                    if !errors.is_empty() {
+                        self.error(errors.join("\n"));
+                    }
+                }
+            }
+        }
+    }
+
+    fn change(&mut self, preview: bool) {
+        self.dirty = true;
+        self.changed_at = Instant::now();
+        if preview {
+            self.refresh();
+        }
+    }
+
+    fn refresh(&mut self) {
+        if self.music.take().is_some() {
+            self.pause();
+        }
+        self.head = self.head.min(self.p.duration());
+        self.workers.refresh(&self.p, self.quality, self.bypass);
+        if !self.loading {
+            self.load_started = Instant::now();
+        }
+        self.loading = !self.p.clips.is_empty();
+        if !self.loading {
+            self.shown = false;
+            self.pause();
+            self.player.load(None, 0, false);
+        }
+        self.preview_error = None;
+    }
+
+    fn pause(&mut self) {
+        if self.transport.rate < 0 && self.shown {
+            self.player
+                .seek(self.head.min((self.p.duration() - 1).max(0)), true);
+        }
+        self.transport = Default::default();
+        if let Some(panel) = &mut self.music {
+            panel.pending = false;
+        }
+        if self.playing {
+            self.player.play(false);
+            self.playing = false;
+        }
+    }
+
+    fn toggle(&mut self) {
+        if self.p.clips.is_empty() {
+            return;
+        }
+        if self.playing {
+            self.pause();
+            return;
+        }
+        if self.music.is_some() {
+            self.perform(|s| s.start_music(true));
+            return;
+        }
+        if self.head >= self.p.duration() - 5 {
+            self.seek(0, true);
+        }
+        self.playing = true;
+        self.player.play(true);
+    }
+
+    fn seek(&mut self, at: Ms, exact: bool) {
+        if self.music.is_some() {
+            self.close_music(false);
+        }
+        self.pause();
+        self.head = at.clamp(0, self.p.duration());
+        if self.shown {
+            self.player
+                .seek(self.head.min((self.p.duration() - 1).max(0)), exact);
+        }
+    }
+
+    fn select_at(&mut self, at: Ms) {
+        let last = (self.p.duration() - 1).max(0);
+        if let Some((_, clip)) = self.p.clip_at(at.min(last)) {
+            self.select(clip.id, false);
+        }
+    }
+
+    fn select(&mut self, id: Id, jump: bool) {
+        self.extra.clear();
+        self.selected = Some(id);
+        self.focused = None;
+        if let Some(start) = self.p.position(id)
+            && jump
+        {
+            self.seek(start, true);
+            self.rail.follow = true;
+        }
+    }
+
+    fn split(&mut self) {
+        self.pause();
+        let side_item = self
+            .selected
+            .filter(|id| self.extra.is_empty() && !self.p.clips.iter().any(|c| c.id == *id));
+        let result = if let Some(id) = side_item {
+            self.p.split_item(id, self.head)
+        } else {
+            self.p.split(self.head)
+        };
+        match result {
+            Ok(id) => {
+                self.select(id, false);
+                self.change(true);
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn delete(&mut self) {
+        if self.selected.is_some() {
+            self.pause();
+            let ids = self.selection();
+            if self.p.remove_items(&ids).is_ok() {
+                self.extra.clear();
+                self.head = self.head.min((self.p.duration() - 1).max(0));
+                self.selected = self.p.clip_at(self.head).map(|(_, c)| c.id);
+                self.change(true);
+            }
+        }
+    }
+
+    fn add_text(&mut self) {
+        self.pause();
+        let at = self.insert_at();
+        let len = (self.p.duration() - at).clamp(1, 3000);
+        let id = self
+            .p
+            .add_overlay(None, Some(tr("Ny tittel", "New title").into()), at, len);
+        self.select(id, true);
+        self.change(true);
+    }
+
+    fn insert_at(&self) -> Ms {
+        if self.head >= self.p.duration() {
+            0
+        } else {
+            self.head
+        }
+    }
+
+    fn step(&mut self, frames: i32) {
+        let time = self
+            .player
+            .step_time(self.p.fps_milli, self.p.duration(), self.head, frames);
+        self.seek(time, true);
+        self.rail.follow = true;
+    }
+
+    fn keys(&mut self, ctx: &Context) {
+        if self.rail.engaged()
+            || self.trim_source.is_some()
+            || ctx.wants_keyboard_input()
+            || self.dialog.is_some()
+            || egui::Popup::is_any_open(ctx)
+        {
+            return;
+        }
+        let pressed = |k| ctx.input(|i| i.key_pressed(k));
+        let mods = ctx.input(|i| i.modifiers);
+        if pressed(Key::F1) || pressed(Key::Questionmark) || mods.command && pressed(Key::Slash) {
+            self.open_guide(!pressed(Key::F1));
+            return;
+        }
+        if mods.command {
+            if pressed(Key::O) {
+                self.perform(Self::open_dialog);
+            }
+            if pressed(Key::I) {
+                self.perform(|s| s.import_panel(false));
+            }
+            if pressed(Key::N) {
+                self.perform(|s| s.create(false, None).map(drop));
+            }
+        }
+        if self.store.is_none() {
+            return;
+        }
+        if !mods.command && !mods.ctrl && !mods.alt {
+            if pressed(Key::U) {
+                self.perform(|s| s.open_music(None));
+                return;
+            }
+            if self.music.is_some() {
+                if pressed(Key::Escape) {
+                    self.close_music(true);
+                    return;
+                }
+                if pressed(Key::Enter) {
+                    self.perform(Self::keep_music);
+                    return;
+                }
+                if pressed(Key::A) || pressed(Key::B) {
+                    self.perform(|s| s.start_music(pressed(Key::B)));
+                    return;
+                }
+            }
+        }
+        if mods.command && pressed(Key::F) {
+            self.close_music(false);
+            self.set_scopes(false);
+            self.focus_viewer = false;
+            self.search_requested = true;
+            return;
+        }
+        if mods.command && mods.shift && pressed(Key::C) {
+            self.perform(Self::quick_reference);
+            return;
+        }
+        self.edit_keys(ctx);
+        if mods.command {
+            if pressed(Key::Z) {
+                self.perform(|s| s.history(mods.shift));
+            }
+            if pressed(Key::S) {
+                self.perform(|s| {
+                    if mods.alt {
+                        s.show_versions()
+                    } else if mods.shift {
+                        s.create(true, None).map(drop)
+                    } else {
+                        s.save()?;
+                        s.remember_position(true);
+                        s.notify(tr("Prosjektet er lagret", "Project saved"));
+                        Ok(())
+                    }
+                });
+            }
+            if pressed(Key::E) {
+                self.show_dialog(Dialog::Export);
+            }
+            if pressed(Key::T) && !self.p.clips.is_empty() {
+                self.add_text();
+            }
+        }
+        if pressed(Key::B) && !mods.alt && !mods.ctrl {
+            self.split();
+        }
+        if pressed(Key::Space) {
+            self.toggle();
+        }
+        if pressed(Key::Home) {
+            self.jump_to(0);
+        }
+        if pressed(Key::End) {
+            self.jump_to(self.p.duration());
+        }
+        if pressed(Key::ArrowUp) || pressed(Key::ArrowDown) {
+            self.adjacent(pressed(Key::ArrowDown), mods.shift);
+        }
+        if !mods.command && !mods.ctrl && !mods.alt {
+            if pressed(Key::K) {
+                self.pause();
+            }
+            if pressed(Key::J) || pressed(Key::L) {
+                self.shuttle(pressed(Key::L));
+            }
+            if pressed(Key::P) {
+                self.play_range(mods.shift);
+            }
+            if pressed(Key::S) {
+                self.rail.snap = !self.rail.snap;
+            }
+            if pressed(Key::V) {
+                self.bypass = !self.bypass;
+                self.refresh();
+            }
+            if let Some(n) = [Key::Num1, Key::Num2, Key::Num3, Key::Num4]
+                .iter()
+                .position(|k| pressed(*k))
+            {
+                self.focus_viewer = false;
+                self.tab = match (mods.shift, n) {
+                    (false, 1) => Tab::Picture,
+                    (false, 2) => Tab::Audio,
+                    (false, 0) => Tab::Grade,
+                    _ => {
+                        self.color_panel.page = [
+                            grading::Page::Basic,
+                            grading::Page::Wheels,
+                            grading::Page::Curves,
+                            grading::Page::Presets,
+                        ][n];
+                        Tab::Grade
+                    }
+                };
+                if self.tab == Tab::Grade
+                    && !self.selected.is_some_and(|id| {
+                        self.p.clips.iter().any(|c| c.id == id)
+                            || self
+                                .p
+                                .overlays
+                                .iter()
+                                .any(|o| o.id == id && o.grade.is_some())
+                    })
+                {
+                    self.select_at(self.head);
+                }
+            }
+            if pressed(Key::R) {
+                self.perform(|s| s.show_feedback(None, mods.shift));
+                return;
+            }
+            if pressed(Key::I) || pressed(Key::O) {
+                self.bound_review(pressed(Key::O));
+            }
+            if pressed(Key::M) {
+                self.show_markers();
+            }
+            if pressed(Key::Q) || pressed(Key::W) {
+                self.perform(|s| s.trim_to_playhead(pressed(Key::Q)));
+            }
+        }
+        if mods.alt && pressed(Key::X) {
+            self.review.range = [None, None];
+        }
+        if pressed(Key::Plus) || pressed(Key::Equals) {
+            self.rail.zoom_delta += 0.5;
+        } else if pressed(Key::Minus) {
+            self.rail.zoom_delta -= 0.5;
+        } else if mods.command && pressed(Key::Num0) {
+            self.rail.zoom_delta = -32.;
+        }
+        if pressed(Key::ArrowLeft) || (!mods.command && pressed(Key::Comma)) {
+            if mods.command {
+                self.jump_to(0);
+            } else {
+                self.step(if mods.shift { -10 } else { -1 });
+            }
+        }
+        if pressed(Key::ArrowRight) || (!mods.command && pressed(Key::Period)) {
+            if mods.command {
+                self.jump_to(self.p.duration());
+            } else {
+                self.step(if mods.shift { 10 } else { 1 });
+            }
+        }
+        if pressed(Key::Delete) || pressed(Key::Backspace) {
+            self.delete();
+        }
+        if pressed(Key::Escape) {
+            self.extra.clear();
+            self.focus_viewer = false;
+            self.bypass = false;
+            self.refresh();
+        }
+        if pressed(Key::G) && !mods.command && !self.focus_viewer {
+            self.set_scopes(!self.scopes.active);
+        }
+        if pressed(Key::F) && !mods.command {
+            self.focus_viewer = !self.focus_viewer;
+        }
+    }
+
+    fn show_dialog(&mut self, dialog: Dialog) {
+        if self.music.is_some() {
+            self.close_music(false);
+        }
+        self.pause();
+        if dialog == Dialog::Project {
+            self.workspace.project_name = None;
+        }
+        self.dialog = Some(dialog);
+    }
+
+    fn update_project(&mut self, ctx: &Context) {
+        if !self.importing
+            && self.dialog.is_none()
+            && !self.pointer_busy()
+            && let Some(path) = platform::pending_file()
+        {
+            self.perform(|s| s.open(&path));
+        }
+        self.watch();
+        self.handle_workers();
+        if self.show_links && self.dialog.is_none() && !self.pointer_busy() {
+            self.show_links = false;
+            self.show_dialog(Dialog::Links);
+        }
+        self.keys(ctx);
+        let files = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|d| d.path.clone())
+                .collect::<Vec<_>>()
+        });
+        if !files.is_empty() && self.dialog.is_none() {
+            self.perform(|s| s.import(files, false));
+        }
+        if self.shown
+            && let Some(err) = self.player.error()
+        {
+            self.shown = false;
+            self.pause();
+            self.preview_error = Some(err);
+        }
+        if self.playing {
+            if self.shown {
+                self.advance();
+            }
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        if self.loading || self.importing || self.render.as_ref().is_some_and(Job::running) {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(650));
+        }
+    }
+}
+
+impl eframe::App for Editor {
+    fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
+        self.menu_input(input);
+        #[cfg(feature = "ui-test")]
+        self.test_input(_ctx, input);
+    }
+
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.update_project(ctx);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(style::BG))
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                if self.store.is_none() {
+                    self.home_screen(ui, rect);
+                } else {
+                    self.workspace(ui, rect);
+                }
+                if self.dialog.is_some() {
+                    self.modal(ctx);
+                }
+                self.toast(ctx, rect);
+            });
+        let covered = egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| {
+                m.areas().visible_layer_ids().iter().any(|id| {
+                    id.order == egui::Order::Foreground
+                        && m.area_rect(id.id)
+                            .is_some_and(|r| r.intersects(self.preview_rect))
+                })
+            });
+        let visible = self.shown && self.dialog.is_none() && self.store.is_some() && !covered;
+        self.player.place(self.preview_rect, visible);
+        self.update_menus(ctx);
+        #[cfg(feature = "ui-test")]
+        self.ui_test(ctx);
+        if self.dirty
+            && !ctx.input(|i| i.pointer.any_down())
+            && self.dialog != Some(Dialog::Conflict)
+            && (!ctx.wants_keyboard_input()
+                || self.changed_at.elapsed() > Duration::from_millis(750))
+            && let Err(e) = self.save()
+        {
+            self.error(e);
+            if self.dialog != Some(Dialog::Conflict) {
+                self.dialog = Some(Dialog::Conflict);
+            }
+        }
+        self.remember_position(ctx.input(|i| i.viewport().close_requested()));
+        if ctx.input(|i| i.viewport().close_requested())
+            && (self.dirty || self.render.as_ref().is_some_and(Job::running) || self.importing)
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.show_dialog(if self.dirty {
+                Dialog::Conflict
+            } else {
+                Dialog::Close
+            });
+        }
+    }
+}

@@ -1,0 +1,1402 @@
+use super::{
+    Editor,
+    edit::Action,
+    inspector::limit_fades,
+    library::{Drag, waveform},
+    style::*,
+};
+use crate::language::tr;
+use crate::{
+    library::Category,
+    model::{DAY, Id, Ms, Project},
+};
+use eframe::egui::{self, *};
+use egui_phosphor::regular as i;
+
+const LABEL: f32 = 110.;
+const BAR: f32 = 45.;
+const RULER: f32 = 26.;
+
+pub(super) struct Rail {
+    pub(super) zoom: f32,
+    pub(super) scroll: f32,
+    pub(super) follow: bool,
+    pub(super) zoom_delta: f32,
+    gesture: Option<Gesture>,
+    target: Option<usize>,
+    pub(super) snap: bool,
+}
+impl Rail {
+    pub(super) fn engaged(&self) -> bool {
+        self.gesture.is_some()
+    }
+}
+
+impl Default for Rail {
+    fn default() -> Self {
+        Self {
+            zoom: 1.,
+            scroll: 0.,
+            follow: false,
+            zoom_delta: 0.,
+            gesture: None,
+            target: None,
+            snap: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Segment {
+    id: Id,
+    media: Option<Id>,
+    at: Ms,
+    duration: Ms,
+    input: Ms,
+    output: Ms,
+    speed: f64,
+    fades: (Ms, Ms),
+    category: Category,
+    lane: usize,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Scrub,
+    Move,
+    Left,
+    Right,
+}
+#[derive(Clone, Copy)]
+struct Gesture {
+    revision: u64,
+    mode: Mode,
+    segment: Option<Segment>,
+    start_x: f32,
+    scale: Scale,
+    last_delta: Option<Ms>,
+}
+struct Lane {
+    category: Category,
+    bottom: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Scale {
+    left: f32,
+    ppms: f32,
+    end: Ms,
+}
+
+impl Scale {
+    fn x(self, ms: Ms) -> f32 {
+        self.left + ms as f32 * self.ppms
+    }
+    fn ms(self, x: f32) -> Ms {
+        (((x - self.left) / self.ppms).round() as Ms).clamp(0, self.end)
+    }
+}
+
+fn tracks(p: &Project, height: f32) -> (Vec<Lane>, Vec<Segment>) {
+    let mut items: Vec<Segment> = p
+        .positions()
+        .map(|(at, c)| Segment {
+            category: Category::Video,
+            id: c.id,
+            media: Some(c.media),
+            at,
+            duration: c.duration(),
+            input: c.in_ms,
+            output: c.out_ms,
+            speed: c.speed,
+            fades: (c.fade_in_ms, c.fade_out_ms),
+            lane: 0,
+        })
+        .collect();
+    items.extend(p.sounds.iter().map(|a| Segment {
+        category: if p.media(a.media).is_ok_and(|m| m.music) {
+            Category::Music
+        } else {
+            Category::Sound
+        },
+        id: a.id,
+        media: Some(a.media),
+        at: a.at_ms,
+        duration: a.duration(),
+        input: a.in_ms,
+        output: a.out_ms,
+        speed: 1.,
+        fades: (a.fade_in_ms, a.fade_out_ms),
+        lane: 0,
+    }));
+    items.extend(p.overlays.iter().map(|o| Segment {
+        category: if o.text.is_some() {
+            Category::Text
+        } else {
+            Category::Graphics
+        },
+        id: o.id,
+        media: o.media,
+        at: o.at_ms,
+        duration: o.duration_ms,
+        input: o.offset_ms,
+        output: o.offset_ms + o.duration_ms,
+        speed: 1.,
+        fades: (o.fade_in_ms, o.fade_out_ms),
+        lane: 0,
+    }));
+    items.sort_by_key(|s| s.at);
+    let mut lanes = vec![];
+    // Overlapping sounds/graphics get independent lanes and remain selectable.
+    for category in [
+        Category::Text,
+        Category::Graphics,
+        Category::Video,
+        Category::Music,
+        Category::Sound,
+    ] {
+        let mut ends = vec![0];
+        for s in items.iter_mut().filter(|s| s.category == category) {
+            let index = ends.iter().position(|t| *t <= s.at).unwrap_or(ends.len());
+            if index == ends.len() {
+                ends.push(0);
+            }
+            ends[index] = s.at + s.duration;
+            s.lane = lanes.len() + index;
+        }
+        for _ in ends {
+            lanes.push(Lane {
+                category,
+                bottom: 0.,
+            });
+        }
+    }
+    let small = ((height - 26.) / lanes.len() as f32).floor().max(24.);
+    let mut bottom = 0.;
+    for lane in &mut lanes {
+        bottom += if lane.category == Category::Video {
+            small + 26.
+        } else {
+            small
+        };
+        lane.bottom = bottom;
+    }
+    (lanes, items)
+}
+
+fn insertion(p: &Project, ms: Ms, moving: Option<Id>) -> usize {
+    p.positions()
+        .filter(|(start, c)| Some(c.id) != moving && start + c.duration() / 2 < ms)
+        .count()
+}
+
+fn tick_interval(scale: Scale) -> Ms {
+    let min = (80. / scale.ppms) as Ms;
+    [
+        10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000,
+        600000, 1800000, 3600000, 7200000, 14400000,
+    ]
+    .into_iter()
+    .find(|v| *v >= min)
+    .unwrap_or(28_800_000)
+}
+
+impl Editor {
+    pub(super) fn timeline(&mut self, ui: &mut Ui, r: Rect) {
+        let duration = self.p.duration();
+        let active = duration > 0;
+        let bar = inside(r, 0., 0., r.width(), BAR);
+        ui.painter().rect_filled(r, 0, rgb(21, 22, 27));
+        ui.painter().rect_filled(bar, 0, PANEL);
+        text(
+            ui,
+            bar.left_center() + vec2(16., 0.),
+            Align2::LEFT_CENTER,
+            tr("Tidslinje", "Timeline"),
+            bold(15.),
+            MAIN,
+        );
+        rule(
+            ui,
+            pos2(r.left() + LABEL, bar.top() + 12.),
+            pos2(r.left() + LABEL, bar.bottom() - 12.),
+        );
+        if action(
+            ui,
+            inside(bar, LABEL + 10., 7., 79., 31.),
+            i::SCISSORS,
+            tr("Del", "Split"),
+            if active { Btn::Quiet } else { Btn::Disabled },
+        )
+        .on_hover_text(tr("Del ved spillehodet  B", "Split at playhead  B"))
+        .clicked()
+        {
+            self.split();
+        }
+        if action(
+            ui,
+            inside(bar, LABEL + 90., 7., 91., 31.),
+            i::TEXT_T,
+            tr("Tekst", "Text"),
+            if active { Btn::Quiet } else { Btn::Disabled },
+        )
+        .on_hover_text(tr("Legg til tittel  ⌘T", "Add a title  ⌘T"))
+        .clicked()
+        {
+            self.add_text();
+        }
+        if tool(
+            ui,
+            inside(bar, LABEL + 189., 7., 32., 31.),
+            i::TRASH,
+            tr("Fjern valgt element  ⌫", "Remove selection  ⌫"),
+            false,
+            self.selected.is_some(),
+        ) {
+            self.delete();
+        }
+        if tool(
+            ui,
+            inside(bar, LABEL + 230., 7., 32., 31.),
+            i::MAGNET,
+            tr("Fest til klippkanter  S", "Snap to clip edges  S"),
+            self.rail.snap,
+            true,
+        ) {
+            self.rail.snap = !self.rail.snap;
+        }
+        rule(
+            ui,
+            pos2(bar.left() + LABEL + 273., bar.top() + 12.),
+            pos2(bar.left() + LABEL + 273., bar.bottom() - 12.),
+        );
+        for (index, (symbol, action, tip)) in [
+            (i::COPY, Action::Copy, tr("Kopier  ⌘C", "Copy  ⌘C")),
+            (
+                i::CLIPBOARD,
+                Action::Paste,
+                tr("Lim inn ved spillehodet  ⌘V", "Paste at playhead  ⌘V"),
+            ),
+            (
+                i::STACK_PLUS,
+                Action::Duplicate,
+                tr("Dupliser  ⌘D", "Duplicate  ⌘D"),
+            ),
+            (
+                i::PALETTE,
+                Action::PasteGrade,
+                tr(
+                    "Lim inn farger og kamera-LUT  ⌥⌘V",
+                    "Paste grade and camera LUT  ⌥⌘V",
+                ),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if tool(
+                ui,
+                inside(bar, LABEL + 285. + index as f32 * 36., 7., 32., 31.),
+                symbol,
+                tip,
+                false,
+                self.can_edit(action),
+            ) {
+                self.edit_action(action);
+            }
+        }
+        if tool(
+            ui,
+            inside(bar, LABEL + 429., 7., 32., 31.),
+            i::BOOKMARK_SIMPLE,
+            tr("Merker og notater  M", "Markers and notes  M"),
+            false,
+            active || !self.p.markers.is_empty(),
+        ) {
+            self.show_markers();
+        }
+        let unread = self
+            .p
+            .feedback
+            .iter()
+            .filter(|n| n.status == crate::feedback::Status::Answered)
+            .count();
+        let button = inside(
+            bar,
+            LABEL + 469.,
+            7.,
+            if bar.width() >= 1200. { 155. } else { 42. },
+            31.,
+        );
+        let label = if bar.width() < 1200. {
+            String::new()
+        } else if unread > 0 {
+            crate::language::translated!("Svar   {unread}", "Replies   {unread}")
+        } else {
+            tr("Tilbakemelding", "Feedback").into()
+        };
+        if action(
+            ui,
+            button,
+            i::CHAT_TEXT,
+            &label,
+            if unread > 0 {
+                Btn::Active
+            } else if active || !self.p.feedback.is_empty() {
+                Btn::Quiet
+            } else {
+                Btn::Disabled
+            },
+        )
+        .on_hover_text(tr(
+            "Høyreklikk i bildet for å peke   ·   R / ⇧R",
+            "Right-click the viewer to point   ·   R / ⇧R",
+        ))
+        .clicked()
+        {
+            self.perform(|s| s.show_feedback(None, unread > 0));
+        }
+        let end = bar.right() - 14.;
+        text(
+            ui,
+            pos2(end - 260., bar.center().y),
+            Align2::RIGHT_CENTER,
+            if self.extra.is_empty() {
+                crate::language::translated!(
+                    "{} klipp    ·    {}",
+                    "{} clips    ·    {}",
+                    self.p.clips.len(),
+                    clock(duration)
+                )
+            } else {
+                crate::language::translated!(
+                    "{} valgt    ·    {}",
+                    "{} selected    ·    {}",
+                    self.extra.len() + 1,
+                    clock(duration)
+                )
+            },
+            body(13.),
+            SUB,
+        );
+        let width = r.width() - LABEL - 30.;
+        // Keep the ruler stable during a ripple trim. Motion is always
+        // measured against the original cut, including when dragging back.
+        let total = self.rail.gesture.map_or(duration, |g| g.scale.end).max(100);
+        let max_zoom = (total as f32 / 200.).clamp(1., 25_000.);
+        let before = self.rail.zoom;
+        let mut zoom = before.log2() + std::mem::take(&mut self.rail.zoom_delta);
+        if tool(
+            ui,
+            at(end - 235., bar.top() + 7., 29., 31.),
+            i::MINUS,
+            tr("Zoom ut", "Zoom out"),
+            false,
+            before > 1.,
+        ) {
+            zoom -= 0.5;
+        }
+        let track = at(end - 195., bar.top() + 8., 105., 29.);
+        let res = ui
+            .interact(track, ui.id().with("zoom"), Sense::click_and_drag())
+            .on_hover_cursor(CursorIcon::ResizeHorizontal);
+        if (res.dragged() || res.clicked())
+            && let Some(pos) = res.interact_pointer_pos()
+        {
+            zoom = ((pos.x - track.left()) / track.width()).clamp(0., 1.) * max_zoom.log2();
+        }
+        if tool(
+            ui,
+            at(end - 83., bar.top() + 7., 29., 31.),
+            i::PLUS,
+            tr("Zoom inn", "Zoom in"),
+            false,
+            before < max_zoom,
+        ) {
+            zoom += 0.5;
+        }
+        if tool(
+            ui,
+            at(end - 35., bar.top() + 7., 33., 31.),
+            i::ARROWS_OUT_LINE_HORIZONTAL,
+            tr("Vis hele filmen", "Fit timeline"),
+            false,
+            true,
+        ) {
+            zoom = 0.;
+        }
+        let after = zoom.exp2().clamp(1., max_zoom);
+        ui.painter().rect_filled(
+            at(track.left(), track.center().y - 1.5, track.width(), 3.),
+            2,
+            HOVER,
+        );
+        let knob = egui::lerp(track.x_range(), after.log2() / max_zoom.log2().max(0.01));
+        ui.painter()
+            .circle_filled(pos2(knob, track.center().y), 5., MAIN);
+        self.rail.zoom = after;
+        let ppms = after * width / total as f32;
+        let content_width = width * after;
+        let max_scroll = content_width - width;
+        let x0 = r.left() + LABEL + 9.;
+        if before != after {
+            self.rail.scroll += self.head as f32 * ppms * (1. - before / after);
+        }
+        if ui.rect_contains_pointer(r) {
+            self.rail.scroll -= ui.input(|inp| inp.smooth_scroll_delta.x);
+        }
+        let head = self.head as f32 * ppms;
+        let follow = std::mem::take(&mut self.rail.follow) || self.playing || before != after;
+        if follow && (head - self.rail.scroll > width || head - self.rail.scroll < 0.) {
+            self.rail.scroll = head - width * 0.12;
+        }
+        self.rail.scroll = self.rail.scroll.clamp(0., max_scroll);
+        let scroller = at(x0, r.bottom() - 13., width, 11.);
+        if max_scroll > 0. {
+            let thumb = (width / after).max(20.);
+            let s = ui
+                .interact(scroller, ui.id().with("pan"), Sense::click_and_drag())
+                .on_hover_cursor(CursorIcon::Grab);
+            if (s.dragged() || s.clicked())
+                && let Some(pos) = s.interact_pointer_pos()
+            {
+                self.rail.scroll =
+                    ((pos.x - x0 - thumb / 2.) / (width - thumb)).clamp(0., 1.) * max_scroll;
+            }
+            let x = x0 + (width - thumb) * self.rail.scroll / max_scroll;
+            ui.painter()
+                .rect_filled(inside(scroller, 0., 3., width, 5.), 3, RAISED);
+            ui.painter().rect_filled(
+                at(x, scroller.top() + 2., thumb, 6.),
+                3,
+                if s.hovered() { SOFT } else { MUTED },
+            );
+        }
+        let scale = Scale {
+            left: x0 - self.rail.scroll,
+            ppms,
+            end: duration,
+        };
+        let ruler = inside(r, LABEL, BAR, r.width() - LABEL, RULER);
+        let rows = inside(
+            r,
+            0.,
+            BAR + RULER,
+            r.width(),
+            r.height() - BAR - RULER - 14.,
+        );
+        line(ui, bar);
+        self.ruler(ui, ruler, scale);
+        let (lanes, items) = tracks(&self.p, rows.height());
+        let mut lanes_ui = child(ui, "lanes", rows);
+        let mut rects = vec![];
+        ScrollArea::vertical()
+            .id_salt("tracks")
+            .auto_shrink([false, false])
+            .show(&mut lanes_ui, |ui| {
+                let height = lanes.last().unwrap().bottom;
+                let area = ui.allocate_space(vec2(rows.width(), height)).1;
+                let mut top = area.top();
+                for (j, lane) in lanes.iter().enumerate() {
+                    let label = at(area.left(), top, LABEL, area.top() + lane.bottom - top);
+                    let (symbol, color) = category_style(lane.category);
+                    ui.painter().rect_filled(label, 0, PANEL);
+                    icon(ui, label.left_center() + vec2(22., 0.), symbol, 17., color);
+                    text(
+                        ui,
+                        label.left_center() + vec2(39., 0.),
+                        Align2::LEFT_CENTER,
+                        if lane.category == Category::Graphics {
+                            tr("Lag", "Layers")
+                        } else {
+                            lane.category.label()
+                        },
+                        body(13.),
+                        SOFT,
+                    );
+                    let row = at(label.right(), top, area.width() - LABEL, label.height());
+                    ui.painter().rect_filled(
+                        row,
+                        0,
+                        if j % 2 == 0 {
+                            rgb(24, 25, 30)
+                        } else {
+                            rgb(21, 22, 28)
+                        },
+                    );
+                    line(ui, Rect::from_min_max(label.min, row.max));
+                    rects.push(row);
+                    top = row.bottom();
+                }
+            });
+        let draw = Rect::from_min_max(ruler.left_bottom(), rows.max);
+        let mut canvas = child(ui, "segments", draw);
+        let pos = ui.input(|inp| inp.pointer.interact_pos());
+        let mut over = None;
+        for s in &items {
+            let row = rects[s.lane];
+            let visible_end = (s.at + s.duration).min(duration);
+            let width = ((visible_end - s.at) as f32 * ppms).max(5.);
+            let seg = at(
+                scale.x(s.at.min(duration)),
+                row.top() + 3.,
+                (width - 2.).max(3.),
+                row.height() - 6.,
+            );
+            if !seg.intersects(draw) {
+                continue;
+            }
+            if let Some(pt) = pos
+                && seg.contains(pt)
+                && draw.contains(pt)
+            {
+                let mode = if seg.width() >= 17. && pt.x < seg.left() + 6. {
+                    Mode::Left
+                } else if seg.width() >= 17. && pt.x > seg.right() - 6. {
+                    Mode::Right
+                } else {
+                    Mode::Move
+                };
+                over = Some((*s, mode));
+            }
+            if seg.width() > 6.
+                && let Some(id) = s.media
+            {
+                self.need_media(id);
+            }
+            self.draw_segment(&mut canvas, *s, seg, scale);
+        }
+        rule(ui, ruler.left_top(), draw.left_bottom());
+        if !active {
+            let video = rects
+                .iter()
+                .zip(&lanes)
+                .find(|(_, l)| l.category == Category::Video)
+                .unwrap()
+                .0;
+            text(
+                &canvas,
+                video.center(),
+                Align2::CENTER_CENTER,
+                tr(
+                    "Dra video fra biblioteket hit",
+                    "Drag a video here from the library",
+                ),
+                body(14.),
+                SUB,
+            );
+        }
+        let region = Rect::from_min_max(ruler.min, draw.max);
+        let target = ui.interact(
+            region,
+            ui.id().with("timeline_gesture"),
+            Sense::click_and_drag(),
+        );
+        if target.secondary_clicked() {
+            self.pause();
+            if let Some((segment, _)) = over {
+                if !self.is_selected(segment.id) {
+                    self.select(segment.id, false);
+                }
+            } else if let Some(pt) = pos {
+                self.seek(scale.ms(pt.x), true);
+            }
+        }
+        target.context_menu(|ui| self.timeline_menu(ui));
+        self.timeline_gesture(&target, over, scale);
+        if target.hovered()
+            && let Some(pt) = pos
+            && ruler.contains(pt)
+            && let Some(marker) = self
+                .p
+                .markers
+                .iter()
+                .filter(|m| m.at_ms <= duration && (scale.x(m.at_ms) - pt.x).abs() <= 7.)
+                .min_by(|a, b| {
+                    (scale.x(a.at_ms) - pt.x)
+                        .abs()
+                        .total_cmp(&(scale.x(b.at_ms) - pt.x).abs())
+                })
+        {
+            let at = marker.at_ms;
+            let label = if marker.label.is_empty() {
+                tr("Merke", "Marker")
+            } else {
+                &marker.label
+            };
+            target
+                .clone()
+                .on_hover_text(format!("{}   {}", precise(at), label));
+            if target.clicked() {
+                self.jump_to(at);
+                if target.double_clicked() {
+                    self.show_markers();
+                }
+            }
+        }
+        let play_x = scale.x(self.head);
+        let painter = ui.painter().with_clip_rect(region);
+        if let Some(drag) = DragAndDrop::payload::<Drag>(ui.ctx())
+            && let Some(pt) = pos
+            && region.contains(pt)
+        {
+            let ms = scale.ms(pt.x);
+            let index = insertion(&self.p, ms, None);
+            let layer = active
+                && self
+                    .p
+                    .media(drag.0)
+                    .is_ok_and(|m| m.kind == crate::model::Kind::Video)
+                && (ui.input(|i| i.modifiers.alt)
+                    || lanes
+                        .iter()
+                        .zip(&rects)
+                        .any(|(lane, r)| lane.category == Category::Graphics && r.contains(pt)));
+            painter.vline(
+                pt.x,
+                region.y_range(),
+                Stroke::new(2., if layer { rgb(255, 194, 98) } else { ACCENT }),
+            );
+            if layer {
+                painter.text(
+                    pos2(pt.x + 7., ruler.center().y),
+                    Align2::LEFT_CENTER,
+                    tr("Videolag", "Video layer"),
+                    bold(13.),
+                    rgb(255, 194, 98),
+                );
+            }
+            if ui.input(|inp| inp.pointer.any_released()) {
+                self.perform(|s| {
+                    if layer {
+                        s.add_video_layer(drag.0, ms)
+                    } else {
+                        s.add_entry(drag.0, ms, Some(index))
+                    }
+                });
+                DragAndDrop::clear_payload(ui.ctx());
+            }
+        }
+        if let Some(to) = self.rail.target {
+            let target = self
+                .p
+                .positions()
+                .filter(|(_, c)| Some(c.id) != self.selected)
+                .nth(to)
+                .map_or(duration, |(at, _)| at);
+            painter.vline(scale.x(target), draw.y_range(), Stroke::new(3., ACCENT));
+        }
+        let marks = ui.painter().with_clip_rect(ruler);
+        if let [Some(a), Some(b)] = self.review.range
+            && a < b
+        {
+            let interval = Rect::from_min_max(
+                pos2(scale.x(a), ruler.top()),
+                pos2(scale.x(b), ruler.bottom()),
+            );
+            marks.rect_filled(
+                interval,
+                0,
+                Color32::from_rgba_unmultiplied(70, 213, 198, 45),
+            );
+            marks.hline(
+                interval.x_range(),
+                interval.bottom() - 1.,
+                Stroke::new(2., ACCENT),
+            );
+        }
+        for time in self.review.range.into_iter().flatten() {
+            marks.vline(scale.x(time), ruler.y_range(), Stroke::new(2., ACCENT));
+        }
+        let mut selected_thread = None;
+        for n in self
+            .p
+            .feedback
+            .iter()
+            .filter(|n| n.status != crate::feedback::Status::Done)
+        {
+            let Some(span) = n.target.locate(&self.p) else {
+                continue;
+            };
+            let x = scale.x(span.at_ms);
+            if !(ruler.left() - 6. ..=ruler.right() + 6.).contains(&x) {
+                continue;
+            }
+            let answered = n.status == crate::feedback::Status::Answered;
+            let point = pos2(x, ruler.top() + 5.);
+            marks.circle(
+                point,
+                4.5,
+                if answered { ACCENT } else { rgb(196, 156, 255) },
+                Stroke::new(1., PANEL),
+            );
+            if target.hovered() && pos.is_some_and(|p| p.distance(point) < 8.) {
+                if let Some(m) = n.messages.last() {
+                    target
+                        .clone()
+                        .on_hover_text(m.text.chars().take(180).collect::<String>());
+                }
+                if target.clicked() {
+                    selected_thread = Some((n.id, span.at_ms));
+                }
+            }
+        }
+        if let Some((id, ms)) = selected_thread {
+            self.jump_to(ms);
+            self.perform(|s| {
+                s.show_feedback(None, true)?;
+                s.open_thread(id);
+                Ok(())
+            });
+        }
+        let mut last_x = f32::NEG_INFINITY;
+        for m in &self.p.markers {
+            if m.at_ms > duration {
+                break;
+            }
+            let x = scale.x(m.at_ms);
+            if x > ruler.right() + 6. {
+                break;
+            }
+            if x < ruler.left() - 6. || x - last_x < 3. {
+                continue;
+            }
+            last_x = x;
+            let y = ruler.bottom() - 6.;
+            marks.add(Shape::convex_polygon(
+                vec![
+                    pos2(x - 5., y),
+                    pos2(x, y - 5.),
+                    pos2(x + 5., y),
+                    pos2(x, y + 5.),
+                ],
+                rgb(255, 194, 98),
+                Stroke::new(1., PANEL),
+            ));
+        }
+        if region.x_range().contains(play_x) {
+            painter.vline(play_x, region.y_range(), Stroke::new(1.5, PLAYHEAD));
+            let y = ruler.top() + 1.;
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos2(play_x - 6., y),
+                    pos2(play_x + 6., y),
+                    pos2(play_x + 6., y + 10.),
+                    pos2(play_x, y + 16.),
+                    pos2(play_x - 6., y + 10.),
+                ],
+                PLAYHEAD,
+                Stroke::NONE,
+            ));
+        }
+    }
+
+    fn ruler(&self, ui: &Ui, r: Rect, scale: Scale) {
+        let interval = tick_interval(scale);
+        let start = scale.ms(r.left()) / interval * interval;
+        let mut t = start;
+        let p = ui.painter().with_clip_rect(r);
+        while scale.x(t) < r.right() {
+            let x = scale.x(t);
+            if t <= scale.end && x + 63. < r.right() {
+                p.text(
+                    pos2(x + 3., r.center().y - 3.),
+                    Align2::LEFT_CENTER,
+                    if interval >= 1000 {
+                        clock(t)
+                    } else {
+                        precise(t)
+                    },
+                    mono(11.),
+                    SUB,
+                );
+            }
+            for k in 0..5 {
+                let x = scale.x(t + interval * k / 5);
+                p.vline(
+                    x,
+                    r.bottom() - if k == 0 { 7. } else { 3. }..=r.bottom(),
+                    Stroke::new(1., MUTED),
+                );
+            }
+            t += interval;
+        }
+    }
+
+    fn draw_segment(&mut self, ui: &mut Ui, s: Segment, r: Rect, scale: Scale) {
+        let (sym, col) = category_style(s.category);
+        let selected = self.is_selected(s.id);
+        let base = match s.category {
+            Category::Graphics => rgb(103, 73, 41),
+            Category::Video => rgb(44, 73, 112),
+            Category::Text => rgb(102, 57, 77),
+            Category::Sound => rgb(29, 79, 72),
+            _ => rgb(71, 54, 107),
+        };
+        ui.painter().rect_filled(r, 5, base);
+        let pad = if selected { 3. } else { 1. };
+        let inner = r.shrink(pad);
+        let draw = ui.clip_rect().intersect(inner);
+        let m = s.media.and_then(|id| self.p.media(id).ok());
+        let label = if let Some(m) = m {
+            m.name().to_string()
+        } else {
+            self.p
+                .overlays
+                .iter()
+                .find(|o| o.id == s.id)
+                .and_then(|o| o.text.clone())
+                .unwrap_or_default()
+        };
+        if draw.is_positive() && inner.width() > 4. {
+            let clip = child(ui, ("paint", s.id), draw);
+            let p = clip.painter();
+            let video = s.category == Category::Video
+                || (s.category == Category::Graphics
+                    && m.is_some_and(|m| m.kind == crate::model::Kind::Video));
+            let audio = matches!(s.category, Category::Sound | Category::Music);
+            let mut title = inner;
+            if video && let Some(m) = m {
+                let h = if m.has_audio && s.category == Category::Video {
+                    9.
+                } else {
+                    0.
+                };
+                let strip = inside(inner, 0., 0., inner.width(), inner.height() - h);
+                let tile_w = (strip.height() * 1.75).max(52.);
+                let first = ((draw.left() - strip.left()) / tile_w).floor() as u32;
+                let count = ((draw.right() - strip.left()) / tile_w).ceil() as u32;
+                for j in first..count {
+                    let pos = strip.left() + j as f32 * tile_w;
+                    let time = s.input
+                        + (((pos - strip.left()) / scale.ppms) as f64 * s.speed).round() as Ms;
+                    let step = (m.duration_ms / 10).max(400);
+                    let sample_at = (time / step * step).min(m.duration_ms - 1);
+                    let key = (m.path.clone(), sample_at);
+                    if draw.width() > 6. && self.asked.insert(key.clone()) {
+                        self.workers.thumbnail(m, sample_at);
+                    }
+                    if let Some(tex) = self
+                        .thumbs
+                        .get(&key)
+                        .or_else(|| self.thumbs.get(&(m.path.clone(), 0)))
+                    {
+                        cover(
+                            &clip,
+                            tex,
+                            at(pos, strip.top(), tile_w + 0.5, strip.height()),
+                            0,
+                        );
+                    }
+                }
+                title = inside(inner, 0., 0., inner.width(), 18.);
+                p.rect_filled(title, 0, Color32::from_rgba_unmultiplied(14, 20, 30, 187));
+            }
+            if let Some(m) = m
+                && let Some(bins) = self.waves.get(&m.path)
+                && (audio || s.category == Category::Video)
+            {
+                let h = if video { 9. } else { inner.height() };
+                let wave = at(inner.left(), inner.bottom() - h, inner.width(), h);
+                let length = (scale.end - s.at).clamp(0, s.duration);
+                let source_end = s.input as f32 + length as f32 * s.speed as f32;
+                waveform(
+                    &clip,
+                    wave,
+                    bins,
+                    s.input as f32 / m.duration_ms as f32,
+                    source_end / m.duration_ms as f32,
+                    if audio { col.gamma_multiply(0.64) } else { col },
+                );
+                if audio {
+                    let name_w = p.layout_no_wrap(label.clone(), body(12.), MAIN).size().x + 32.;
+                    p.rect_filled(
+                        inside(
+                            inner,
+                            1.,
+                            1.,
+                            name_w.min(inner.width()),
+                            inner.height() - 2.,
+                        ),
+                        3,
+                        Color32::from_black_alpha(90),
+                    );
+                }
+            }
+            if !video
+                && !audio
+                && let Some(m) = m
+                && let Some(tex) = self.thumbs.get(&(m.path.clone(), 0))
+            {
+                let side = inner.height().min(27.) - 4.;
+                cover(&clip, tex, inside(inner, 3., 2., side, side), 3);
+                title.min.x += side + 4.;
+            } else {
+                icon(
+                    &clip,
+                    pos2(title.left() + 12., title.center().y),
+                    sym,
+                    13.,
+                    col,
+                );
+                title.min.x += 22.;
+            }
+            fit_text(
+                &clip,
+                inside(title, 2., 0., title.width() - 7., title.height()),
+                &label.replace('\n', " "),
+                body(12.),
+                MAIN,
+            );
+        }
+        let stroke = if selected {
+            Stroke::new(2., ACCENT)
+        } else {
+            Stroke::new(0.8, col.gamma_multiply(0.75))
+        };
+        ui.painter().rect_stroke(r, 5, stroke, StrokeKind::Inside);
+        if selected && r.width() > 21. {
+            for x in [r.left() + 2., r.right() - 5.] {
+                ui.painter()
+                    .rect_filled(at(x, r.center().y - 6., 3., 12.), 1, ACCENT);
+            }
+        }
+    }
+
+    fn timeline_gesture(&mut self, res: &Response, over: Option<(Segment, Mode)>, scale: Scale) {
+        let ctx = &res.ctx;
+        let point = ctx.input(|i| i.pointer.interact_pos());
+        let left_down = ctx.input(|i| i.pointer.primary_down());
+        if res.hovered() {
+            ctx.set_cursor_icon(match over {
+                Some((_, Mode::Move)) => CursorIcon::Grab,
+                Some(_) => CursorIcon::ResizeHorizontal,
+                None => CursorIcon::PointingHand,
+            });
+        }
+        let modifiers = ctx.input(|i| i.modifiers);
+        if self.rail.gesture.is_none()
+            && (modifiers.command || modifiers.shift)
+            && let Some((segment, _)) = over
+        {
+            if res.clicked() {
+                self.extend_selection(segment.id, modifiers.shift);
+            }
+            return;
+        }
+        if ((res.is_pointer_button_down_on() && left_down) || res.clicked())
+            && self.rail.gesture.is_none()
+            && let Some(pt) = point
+        {
+            self.pause();
+            let (segment, mode) = match over {
+                Some((s, mode)) => {
+                    self.select(s.id, false);
+                    (Some(s), mode)
+                }
+                None => (None, Mode::Scrub),
+            };
+            self.rail.gesture = Some(Gesture {
+                revision: self.revision,
+                mode,
+                segment,
+                start_x: pt.x,
+                scale,
+                last_delta: None,
+            });
+            if mode == Mode::Scrub {
+                self.select_at(scale.ms(pt.x));
+            }
+            self.seek(scale.ms(pt.x), true);
+        }
+        if let Some(drag) = self.rail.gesture
+            && drag.revision == self.revision
+            && let Some(pt) = point
+        {
+            let scale = drag.scale;
+            let at = scale.ms(pt.x);
+            let moved = drag.last_delta.is_some() || (pt.x - drag.start_x).abs() > 2.;
+            if let Some(segment) = drag.segment {
+                if moved {
+                    let mut delta = ((pt.x - drag.start_x) / scale.ppms).round() as Ms;
+                    if self.rail.snap && segment.category != Category::Video {
+                        let edge = if drag.mode == Mode::Right {
+                            (segment.at + segment.duration).min(scale.end)
+                        } else {
+                            segment.at
+                        };
+                        if let Some(ms) = self
+                            .p
+                            .positions()
+                            .map(|(t, _)| t)
+                            .chain([scale.end])
+                            .min_by_key(|t| (t - edge - delta).abs())
+                            && (ms - edge - delta).abs() as f32 * scale.ppms < 6.
+                        {
+                            delta = ms - edge;
+                        }
+                    }
+                    let changed = drag.last_delta != Some(delta);
+                    self.rail.gesture.as_mut().unwrap().last_delta = Some(delta);
+                    if drag.mode == Mode::Move && segment.category == Category::Video {
+                        self.rail.target = Some(insertion(&self.p, at, Some(segment.id)));
+                        ctx.set_cursor_icon(CursorIcon::Grabbing);
+                    } else if changed {
+                        let next = adjust(&mut self.p, segment, drag.mode, delta, scale.end);
+                        self.head = next.clamp(0, self.p.duration().saturating_sub(1).max(0));
+                        if segment.category == Category::Video {
+                            self.change(false);
+                            if left_down {
+                                self.preview_trim(segment.id, drag.mode);
+                            } else if self.trim_source.is_none() {
+                                self.refresh();
+                            }
+                        } else {
+                            self.change(true);
+                        }
+                    }
+                }
+            } else if (moved && self.head != at) || !left_down {
+                self.seek(at, !left_down);
+                if !left_down {
+                    self.select_at(at);
+                }
+            }
+        }
+        if !left_down {
+            if let Some(index) = self.rail.target.take()
+                && let Some(drag) = self.rail.gesture
+                && drag.revision == self.revision
+                && let Some(segment) = drag.segment
+                && self.p.reorder(segment.id, index).is_ok()
+            {
+                self.select(segment.id, true);
+                self.change(true);
+            }
+            if self.trim_source.take().is_some() {
+                self.refresh();
+            }
+            self.rail.gesture = None;
+        }
+    }
+
+    // During an edge drag the viewer follows one graded source at native
+    // speed. Seeking a single clip avoids rebuilding the movie for each
+    // mouse event and lets a user recover previously trimmed-out frames.
+    fn preview_trim(&mut self, id: Id, edge: Mode) {
+        let Some(clip) = self.p.clips.iter().find(|c| c.id == id) else {
+            return;
+        };
+        let Ok(source) = self.p.media(clip.media) else {
+            return;
+        };
+        let at = if edge == Mode::Left {
+            clip.in_ms
+        } else {
+            clip.out_ms - 1
+        };
+        if self.trim_source.replace(at).is_none() {
+            let mut preview = self.p.clone();
+            let mut full = clip.clone();
+            full.in_ms = 0;
+            full.out_ms = source.duration_ms;
+            full.speed = 1.;
+            full.volume = 0.;
+            full.fade_in_ms = 0;
+            full.fade_out_ms = 0;
+            preview
+                .media
+                .retain(|m| m.id == full.media || Some(m.id) == full.grade.lut);
+            preview.clips = vec![full];
+            preview.overlays.clear();
+            preview.sounds.clear();
+            // Unused presets can reference LUTs outside this source preview.
+            preview.presets.clear();
+            self.loading = true;
+            self.workers.refresh(&preview, self.quality, self.bypass);
+        } else if self.shown && !self.loading {
+            self.player.seek(at, false);
+        }
+    }
+}
+
+fn adjust(p: &mut Project, s: Segment, mode: Mode, delta: Ms, end: Ms) -> Ms {
+    let max = s
+        .media
+        .and_then(|id| p.media(id).ok())
+        .map_or(DAY, |m| m.duration_ms);
+    let limit = end.saturating_sub(1).max(0);
+    if let Some(c) = p.clips.iter_mut().find(|c| c.id == s.id) {
+        let d = (delta as f64 * s.speed).round() as Ms;
+        let min = (s.speed.ceil() as Ms).min(s.output - s.input);
+        // The other clips keep their original durations during the drag.
+        let available = DAY - (end - s.duration);
+        let span = ((available as f64 * s.speed).floor() as Ms).max(s.output - s.input);
+        if mode == Mode::Left {
+            c.in_ms = (s.input + d).clamp((s.output - span).max(0), s.output - min);
+        } else {
+            c.out_ms = (s.output + d).clamp(s.input + min, max.min(s.input + span));
+        }
+        // A preserved fractional edge can add a few milliseconds
+        // at slow speeds. Stay on the valid side of the project limit.
+        if c.duration() > available {
+            if mode == Mode::Left {
+                c.in_ms = (c.in_ms + 1).min(s.input);
+            } else {
+                c.out_ms = (c.out_ms - 1).max(s.output);
+            }
+        }
+        if !(1..=available).contains(&c.duration()) {
+            (c.in_ms, c.out_ms) = (s.input, s.output);
+        }
+        (c.fade_in_ms, c.fade_out_ms) = s.fades;
+        limit_fades(c.duration(), &mut c.fade_in_ms, &mut c.fade_out_ms);
+        return if mode == Mode::Left {
+            s.at
+        } else {
+            s.at + c.duration() - 1
+        };
+    }
+    if let Some(a) = p.sounds.iter_mut().find(|a| a.id == s.id) {
+        match mode {
+            Mode::Left => {
+                let n = delta.clamp(-s.input.min(s.at), s.duration - 1);
+                a.in_ms = s.input + n;
+                a.at_ms = (s.at + n).min(DAY - 1);
+            }
+            Mode::Right => {
+                // A soundtrack can continue past the end of the movie. A
+                // visible handle always starts at the drawn edge.
+                let edge = if delta < 0 {
+                    s.output.min(s.input + end - s.at)
+                } else {
+                    s.output
+                };
+                a.out_ms = (edge + delta).clamp(a.in_ms + 1, max);
+            }
+            _ => a.at_ms = (s.at + delta).clamp(0, limit),
+        }
+        (a.fade_in_ms, a.fade_out_ms) = s.fades;
+        limit_fades(a.duration(), &mut a.fade_in_ms, &mut a.fade_out_ms);
+        return if mode == Mode::Right {
+            a.at_ms + a.duration() - 1
+        } else {
+            a.at_ms
+        };
+    }
+    let gif_length = s
+        .media
+        .and_then(|id| p.media(id).ok())
+        .filter(|m| m.kind == crate::model::Kind::Gif)
+        .map(|m| m.duration_ms);
+    if let Some(o) = p.overlays.iter_mut().find(|o| o.id == s.id) {
+        let previous_start = o.at_ms;
+        match mode {
+            Mode::Left => {
+                let n = delta.clamp(
+                    if o.grade.is_some() {
+                        (-s.at).max(-s.input)
+                    } else {
+                        (-s.at).max(s.duration - DAY)
+                    },
+                    (s.duration - 1).min(DAY - 1 - s.at),
+                );
+                o.at_ms = s.at + n;
+                o.duration_ms = s.duration - n;
+                if o.grade.is_some() {
+                    o.offset_ms = s.input + n;
+                } else if let Some(length) = gif_length {
+                    o.offset_ms = (s.input + n).rem_euclid(length);
+                }
+            }
+            Mode::Right => {
+                let edge = if delta < 0 {
+                    s.duration.min(end - s.at)
+                } else {
+                    s.duration
+                };
+                let longest = if o.grade.is_some() {
+                    max - s.input
+                } else {
+                    DAY
+                };
+                o.duration_ms = (edge + delta).clamp(1, longest);
+            }
+            _ => o.at_ms = (s.at + delta).clamp(0, limit),
+        }
+        (o.fade_in_ms, o.fade_out_ms) = s.fades;
+        limit_fades(o.duration_ms, &mut o.fade_in_ms, &mut o.fade_out_ms);
+        let start = o.at_ms;
+        if mode == Mode::Left && o.grade.is_none() {
+            p.trim_graphic_notes(s.id, start - previous_start);
+        } else if mode == Mode::Right {
+            return start + o.duration_ms - 1;
+        }
+        return start;
+    }
+    s.at
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project() -> Project {
+        let mut p = Project::new("Trim");
+        let id = p.import(crate::model::Media {
+            id: 0,
+            path: "/tmp/source.mp4".into(),
+            kind: crate::model::Kind::Video,
+            duration_ms: 15000,
+            width: 3840,
+            height: 2160,
+            fps: 30.,
+            has_audio: true,
+            prepared: false,
+            sample: None,
+            music: false,
+        });
+        p.append(id, 1000, Some(9000)).unwrap();
+        p.clips[0].speed = 2.;
+        p.clips[0].fade_in_ms = 1000;
+        p.clips[0].fade_out_ms = 1000;
+        p.add_sound(id, 1000, 2000, Some(13000)).unwrap();
+        p
+    }
+
+    #[test]
+    fn left_trim_of_looping_graphic_preserves_only_visible_notes() -> anyhow::Result<()> {
+        use crate::{feedback::Target, model::Kind, store::Store};
+        let mut p = project();
+        let mut gif = p.media[0].clone();
+        gif.kind = Kind::Gif;
+        gif.path = "/tmp/sticker.gif".into();
+        gif.duration_ms = 400;
+        gif.has_audio = false;
+        let gif = p.import(gif);
+        let layer = p.add_overlay(Some(gif), None, 0, 1000);
+        for t in [100, 300, 900] {
+            let note = Target::capture(&p, Some(layer), Some(t), None)?;
+            p.comment(note, "This exact loop")?;
+        }
+        let positions = |p: &Project| {
+            p.feedback
+                .iter()
+                .map(|n| n.target.locate(p).map(|s| s.at_ms))
+                .collect::<Vec<_>>()
+        };
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(&dir.path().join("Loop.fjord"))?;
+        store.create(p.clone())?;
+        let segment = tracks(&p, 300.)
+            .1
+            .into_iter()
+            .find(|s| s.id == layer)
+            .unwrap();
+        let initial = p.clone();
+        adjust(&mut p, segment, Mode::Left, 200, 4000);
+        assert_eq!(p.overlays[0].offset_ms, 200);
+        assert_eq!(positions(&p), [None, Some(300), Some(900)]);
+        adjust(&mut p, segment, Mode::Left, 600, 4000);
+        assert_eq!(p.overlays[0].offset_ms, 200);
+        assert_eq!(positions(&p), [None, None, Some(900)]);
+        adjust(&mut p, segment, Mode::Left, 0, 4000);
+        assert_eq!(p, initial);
+        adjust(&mut p, segment, Mode::Left, 200, 4000);
+        store.save(1, p)?;
+        let mut saved = store.load()?.project;
+        assert_eq!(positions(&saved), [None, Some(300), Some(900)]);
+        let right = saved.split_item(layer, 500)?;
+        assert_eq!(saved.feedback[2].target.first.item_id, right);
+        assert_eq!(positions(&saved), [None, Some(300), Some(900)]);
+        assert_eq!(store.history(2, false, |_| Ok(()))?.project, initial);
+        Ok(())
+    }
+
+    #[test]
+    fn video_layer_trims_never_run_past_source_or_change_main_track() {
+        let mut p = project();
+        let old = p.clips.clone();
+        let layer = p.add_overlay(Some(p.media[0].id), None, 800, 2500);
+        p.overlays[0].offset_ms = 550;
+        let segment = tracks(&p, 300.)
+            .1
+            .into_iter()
+            .find(|s| s.id == layer)
+            .unwrap();
+        adjust(&mut p, segment, Mode::Left, -3000, 4000);
+        assert_eq!(
+            (
+                p.overlays[0].at_ms,
+                p.overlays[0].offset_ms,
+                p.overlays[0].duration_ms
+            ),
+            (250, 0, 3050)
+        );
+        adjust(&mut p, segment, Mode::Left, 400, 4000);
+        assert_eq!(
+            (
+                p.overlays[0].at_ms,
+                p.overlays[0].offset_ms,
+                p.overlays[0].duration_ms
+            ),
+            (1200, 950, 2100)
+        );
+        adjust(&mut p, segment, Mode::Left, 0, 4000);
+        adjust(&mut p, segment, Mode::Right, 50000, 4000);
+        assert_eq!(p.overlays[0].duration_ms, 14450);
+        assert_eq!(p.clips, old);
+        p.validate().unwrap();
+    }
+    #[test]
+    fn dragging_back_restores_fades_and_source_range() {
+        let mut p = project();
+        let before = p.clone();
+        let video = tracks(&p, 200.).1[0];
+        adjust(&mut p, video, Mode::Left, 3500, 4000);
+        assert_eq!(p.clips[0].in_ms, 8000);
+        assert_eq!(p.clips[0].fade_in_ms, 500);
+        assert_eq!(p.clips[0].fade_out_ms, 0);
+        p.validate().unwrap();
+        adjust(&mut p, video, Mode::Left, 0, 4000);
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn extending_at_the_duration_limit_preserves_a_saveable_edit() {
+        let mut p = project();
+        p.media[0].duration_ms = DAY;
+        let media = p.media[0].id;
+        p.append(media, 0, Some(DAY - 4000)).unwrap();
+        let video = tracks(&p, 200.).1[0];
+        adjust(&mut p, video, Mode::Right, 500, DAY);
+        adjust(&mut p, video, Mode::Left, -500, DAY);
+        assert_eq!(p.duration(), DAY);
+        p.validate().unwrap();
+    }
+
+    #[test]
+    fn trim_long_music_from_visible_end() {
+        let mut p = project();
+        let sound = tracks(&p, 200.).1[1];
+        adjust(&mut p, sound, Mode::Right, -500, 4000);
+        assert_eq!(p.sounds[0].duration(), 2500);
+        adjust(&mut p, sound, Mode::Right, 0, 4000);
+        assert_eq!(p.sounds[0].out_ms, 13000);
+        p.validate().unwrap();
+    }
+
+    #[test]
+    fn overlapping_titles_use_independent_lanes() {
+        let mut p = project();
+        for start in [0, 700, 800] {
+            p.add_overlay(None, Some("A".into()), start, 800);
+        }
+        let titles: Vec<_> = tracks(&p, 210.)
+            .1
+            .into_iter()
+            .filter(|s| s.category == Category::Text)
+            .map(|s| s.lane)
+            .collect();
+        assert_eq!(titles, vec![0, 1, 0]);
+    }
+}

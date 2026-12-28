@@ -1,0 +1,56 @@
+#!/bin/bash
+# Build a fresh local arm64 app. No signing identity, notary service or account.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ "$(uname -sm)" == "Darwin arm64" ]]
+target="${CARGO_TARGET_DIR:-target}"
+codecs="${FJORDCUT_CODEC_DIR:-$PWD/target/distribute}"
+if [[ ! -x "$codecs/ffmpeg" || ! -f "$codecs/licenses/FFmpeg-GPL-2.txt" ]]; then
+    [[ -z "${FJORDCUT_CODEC_DIR:-}" ]] || { echo "Incomplete FJORDCUT_CODEC_DIR" >&2; exit 1; }
+    scripts/build-codecs.sh
+fi
+export MACOSX_DEPLOYMENT_TARGET=13.0
+export RUSTFLAGS="${RUSTFLAGS:---remap-path-prefix=$HOME=/build}"
+cargo build --locked --release
+mkdir -p dist
+dest="$PWD/dist/Fjordcut.app"
+tmp="$(mktemp -d "$PWD/dist/.build.XXXXXXXX")"
+app="$tmp/Fjordcut.app"
+trap 'if [[ -d "$tmp/old" && ! -e "$dest" ]]; then mv "$tmp/old" "$dest"; fi; rm -rf "$tmp"' EXIT
+mac="$app/Contents/MacOS"
+res="$app/Contents/Resources"
+mkdir -p "$mac" "$res/Example" "$res/Licenses"
+install -m 755 "$target/release/fjordcut" "$mac/fjordcut"
+install -m 755 "$codecs/ffmpeg" "$mac/ffmpeg"
+for name in ffmpeg fjordcut; do
+    lipo "$mac/$name" -verify_arch arm64
+    otool -L "$mac/$name" | awk 'NR > 1 && $1 !~ "^/(usr/lib|System/Library)/" {print; exit 1}'
+done
+"$mac/ffmpeg" -L > "$res/FFmpeg.txt" 2>&1
+cmp "$res/FFmpeg.txt" "$codecs/licenses/FFmpeg.txt"
+grep -q -- '--enable-libx265' "$res/FFmpeg.txt"
+grep -q -- '--enable-libx264' "$res/FFmpeg.txt"
+grep -q -- '--disable-nonfree' "$res/FFmpeg.txt"
+install -m 644 LICENSE THIRD_PARTY.md "$res/"
+install -m 644 "$codecs/licenses/"* "$res/Licenses/"
+python3 scripts/notices.py "$res/Licenses"
+FFMPEG="$mac/ffmpeg" scripts/build-example.sh
+for name in Sognefjorden Elva Naustet Fossen Utsikten; do
+    install -m 644 "$target/fjord-example/$name.mp4" "$res/Example/"
+done
+install -m 644 assets/Etterglod.mp3 assets/Fossefall.mp3 "$res/Example/"
+install -m 644 assets/Fjordcut.icns "$res/Fjordcut.icns"
+for lang in nb en; do
+    mkdir -p "$res/$lang.lproj"
+    install -m 644 "assets/$lang.lproj/InfoPlist.strings" "$res/$lang.lproj/InfoPlist.strings"
+done
+install -m 644 assets/Info.plist "$app/Contents/Info.plist"
+plutil -lint "$app/Contents/Info.plist"
+version="$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")"
+test "$("$mac/fjordcut" --version)" = "Fjordcut $version"
+if [[ -e "$dest" ]]; then
+    [[ ! -L "$dest" && "$(plutil -extract CFBundleIdentifier raw -o - "$dest/Contents/Info.plist")" = no.fjordcut.editor ]]
+    mv "$dest" "$tmp/old"
+fi
+mv "$app" "$dest"
+echo "$dest"
