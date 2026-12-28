@@ -1,6 +1,6 @@
 # Fjordcut for Apple Silicon
 
-[Download the Apple Silicon app](https://github.com/perrness/fjordcut/releases/tag/v0.1.0) · [Full manual and shortcuts](Manual-en.md) · [Agent guide](MCP.md#mcp-reference) · [Build locally](Development.md)
+[Download the Apple Silicon app](https://github.com/perrness/fjordcut/releases/tag/v0.1.1) · [Full manual and shortcuts](Manual-en.md) · [Agent guide](MCP.md#mcp-reference) · [Build locally](Development.md)
 
 Unzip the macOS arm64 package and move Fjordcut to Applications. This early release targets macOS 13 and later. It has no Developer ID signature or notarization. Check the source and release checksums before opening it. See [Apple's guidance](https://support.apple.com/en-us/102445). No account is required by the editor. Bring your own agent if you want one. Keep a copy of important projects and original media.
 

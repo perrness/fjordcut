@@ -2,7 +2,7 @@
 
 Videoredigering på Mac med Apple Silicon. Klipp en reisevlogg selv, få hjelp fra en MCP-klient eller veksle mellom begge i samme prosjekt.
 
-[Last ned for Apple Silicon](https://github.com/perrness/fjordcut/releases/tag/v0.1.0) · [Håndbok](docs/Manual-no.md) · [English](docs/English.md) · [Codex og Claude Code](docs/MCP.md) · [Bygg og tester](docs/Development.md)
+[Last ned for Apple Silicon](https://github.com/perrness/fjordcut/releases/tag/v0.1.1) · [Håndbok](docs/Manual-no.md) · [English](docs/English.md) · [Codex og Claude Code](docs/MCP.md) · [Bygg og tester](docs/Development.md)
 
 ![Fjordcut med et norsk testprosjekt, rutenett, forhåndsvisning, fargekontroller og fem typer spor](docs/editor.png)
 
@@ -10,7 +10,7 @@ Videoredigering på Mac med Apple Silicon. Klipp en reisevlogg selv, få hjelp f
 
 ## Start
 
-[Last ned Fjordcut 0.1.0 for Mac med Apple Silicon](https://github.com/perrness/fjordcut/releases/download/v0.1.0/Fjordcut-0.1.0-macOS-arm64.zip). Pakk ut ZIP-filen, flytt Fjordcut til Programmer og åpne appen. Første utgave er laget for macOS 13 eller nyere og testet på en M1 Pro med macOS 26.3. Ta sikkerhetskopi før du bruker den på viktige opptak.
+[Last ned Fjordcut 0.1.1 for Mac med Apple Silicon](https://github.com/perrness/fjordcut/releases/download/v0.1.1/Fjordcut-0.1.1-macOS-arm64.zip). Pakk ut ZIP-filen, flytt Fjordcut til Programmer og åpne appen. Første utgave er laget for macOS 13 eller nyere og testet på en M1 Pro med macOS 26.3. Ta sikkerhetskopi før du bruker den på viktige opptak.
 
 Bygget har ingen Developer ID eller notarisering. macOS kan derfor stoppe appen ved første start. Kontroller kilden og SHA256SUMS.txt i utgivelsen. Se [Apples veiledning](https://support.apple.com/en-us/102445) hvis du stoler på nedlastingen. Fjordcut krever ingen konto eller abonnement. Redigering, lagring, analyse og eksport skjer lokalt. Eventuell bruk av din egen KI-klient følger vilkårene for den klienten.
 
@@ -142,4 +142,4 @@ Innstillinger og listen over sist åpne prosjekter ligger i ~/Library/Applicatio
 
 ## Lisens
 
-Fjordcut er tilgjengelig under [MIT-lisensen](LICENSE). Behold opphavsrettsmerknaden og lisensteksten ved videre bruk. Den [separate FFmpeg-utgaven](THIRD_PARTY.md) med x264 og x265 distribueres under GPLv2. Du finner [tilhørende kildekode, byggeskript og lisensfiler](https://github.com/perrness/fjordcut/releases/download/v0.1.0/Fjordcut-0.1.0-codec-sources.tar) ved siden av appen i utgivelsen. Tredjepartskomponentene har egne vilkår. Se [FFmpegs oversikt](https://www.ffmpeg.org/legal.html) om lisensene og mulige patentbegrensninger.
+Fjordcut er tilgjengelig under [MIT-lisensen](LICENSE). Behold opphavsrettsmerknaden og lisensteksten ved videre bruk. Den [separate FFmpeg-utgaven](THIRD_PARTY.md) med x264 og x265 distribueres under GPLv2. Du finner [tilhørende kildekode, byggeskript og lisensfiler](https://github.com/perrness/fjordcut/releases/download/v0.1.1/Fjordcut-0.1.1-codec-sources.tar) ved siden av appen i utgivelsen. Tredjepartskomponentene har egne vilkår. Se [FFmpegs oversikt](https://www.ffmpeg.org/legal.html) om lisensene og mulige patentbegrensninger.

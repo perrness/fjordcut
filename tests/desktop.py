@@ -137,6 +137,39 @@ def check_clipboard(exe, root, folder, client, env):
     assert cuts["total"]==1 and cuts["versions"][0]["name"]=="Før eksport"
 
 
+def check_reviewed_edges(exe, root, folder, client, env):
+    movie=folder/"review-edges.mp4"
+    subprocess.run([os.environ.get("FFMPEG","ffmpeg"),"-nostdin","-v","error",
+                    "-f","lavfi","-i","testsrc2=s=320x180:r=60:d=1",
+                    "-c:v","libx264","-pix_fmt","yuv420p",movie],check=True,timeout=30)
+    for left in (True,False):
+        mode="review-left" if left else "review-right"
+        project=str((folder/(mode+".fjord")).relative_to(root))
+        client.call("create_project",project=project,fps_milli=30000)
+        client.call("import_media",project=project,revision=1,paths=[str(movie.relative_to(root))])
+        state=client.call("edit_timeline",project=project,revision=2,edits=[
+            dict(op="append",media=1),dict(op="comment",at_ms=333,text="Here"),
+            dict(op="comment",at_ms=300,end_ms=334,text="Crossing the cut"),
+            dict(op="comment",at_ms=333,end_ms=501,text="From here"),
+            dict(op="transform",id=2,speed=2)])
+        pins=state["created_ids_by_edit"][1:4]
+        def positions():
+            return [client.call("get_feedback",project=project,id=pin)["note"].get("at_ms") for pin in pins]
+        before=positions()
+        assert before==[167,150,167],before
+        subprocess.run([exe,root/project],env=dict(env,FJORDCUT_SMOKE_MODE=mode,
+                       FJORDCUT_STATE_DIR=str(folder/(mode+"-state"))),check=True,timeout=40)
+        saved=client.call("get_project",project=project,limit=0)
+        assert saved["duration_ms"]==(333 if left else 167),saved
+        after=positions()
+        assert after==([0,None,0] if left else [None,None,None]),after
+        undo=client.call("undo_redo",project=project,revision=saved["revision"])
+        assert positions()==before
+        client.call("undo_redo",project=project,revision=undo["revision"],redo=True)
+        assert positions()==after
+    print("Pass: both video edges at 2x, drag back, pinned points and ranges, save, MCP undo and redo.",flush=True)
+
+
 def check_drag_conflict(exe, root, folder, client, env):
     project = str((folder/"conflict.fjord").relative_to(root))
     client.call("create_project", project=project)
@@ -320,6 +353,8 @@ def run(exe, root, command, count):
             check_reconnect(exe,root,folder,c,env)
         if command in ("clipboard","all"):
             check_clipboard(exe,root,folder,c,env)
+        if command in ("review-edges","all"):
+            check_reviewed_edges(exe,root,folder,c,env)
         if command in ("conflict","all"):
             check_drag_conflict(exe,root,folder,c,env)
         if command in ("sync","all"):

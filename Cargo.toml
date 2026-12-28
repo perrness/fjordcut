@@ -1,6 +1,6 @@
 [package]
 name = "fjordcut"
-version = "0.1.0"
+version = "0.1.1"
 description = "A non-destructive video editor and local MCP server for Apple Silicon"
 edition = "2024"
 rust-version = "1.92"

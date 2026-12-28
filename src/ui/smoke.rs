@@ -125,7 +125,10 @@ impl Editor {
             }
             return;
         }
-        if matches!(self.test.mode.as_str(), "gestures" | "conflict" | "library") {
+        if matches!(
+            self.test.mode.as_str(),
+            "gestures" | "conflict" | "library" | "review-left" | "review-right"
+        ) {
             if self.test.input == 0 && self.player.ready() && self.shown {
                 assert_eq!(
                     self.store.as_ref().unwrap().path,
@@ -527,6 +530,43 @@ impl Editor {
                 });
             }
         };
+        if matches!(self.test.mode.as_str(), "review-left" | "review-right") {
+            // The original take is one second, played at double speed.
+            let left = self.test.mode == "review-left";
+            let width = w - 140.;
+            let start = 119. + if left { 3. } else { width - 5. };
+            let end = start + width * (if left { 167. } else { -333. }) / 500.;
+            match step {
+                1 => {
+                    assert_eq!(self.p.duration(), 500);
+                    self.test.before = Some(self.p.clone());
+                    pointer(start, video_y, None);
+                }
+                2 => pointer(start, video_y, Some(true)),
+                3 | 6 => pointer(end, video_y, None),
+                4 | 7 => {
+                    let mut expected = self.test.before.clone().unwrap();
+                    expected.trim_video_at(167, left).unwrap();
+                    assert_eq!(self.p, expected);
+                    if step == 4 {
+                        pointer(start, video_y, None);
+                    } else {
+                        pointer(end, video_y, Some(false));
+                    }
+                }
+                5 => {
+                    assert_eq!(&self.p, self.test.before.as_ref().unwrap());
+                    pointer((start + end) * 0.5, video_y, None);
+                }
+                8 => {
+                    self.save().unwrap();
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                _ => {}
+            }
+            self.test.input += 1;
+            return;
+        }
         if self.test.mode == "library" {
             match step {
                 1 => {

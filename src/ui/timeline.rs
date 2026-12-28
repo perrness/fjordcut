@@ -7,8 +7,9 @@ use super::{
 };
 use crate::language::tr;
 use crate::{
+    feedback::Anchor,
     library::Category,
-    model::{DAY, Id, Ms, Project},
+    model::{DAY, FrameSpan, Id, Ms, Project},
 };
 use eframe::egui::{self, *};
 use egui_phosphor::regular as i;
@@ -66,8 +67,8 @@ enum Mode {
     Left,
     Right,
 }
-#[derive(Clone, Copy)]
 struct Gesture {
+    trim: Option<VideoTrim>,
     revision: u64,
     mode: Mode,
     segment: Option<Segment>,
@@ -381,7 +382,12 @@ impl Editor {
         let width = r.width() - LABEL - 30.;
         // Keep the ruler stable during a ripple trim. Motion is always
         // measured against the original cut, including when dragging back.
-        let total = self.rail.gesture.map_or(duration, |g| g.scale.end).max(100);
+        let total = self
+            .rail
+            .gesture
+            .as_ref()
+            .map_or(duration, |g| g.scale.end)
+            .max(100);
         let max_zoom = (total as f32 / 200.).clamp(1., 25_000.);
         let before = self.rail.zoom;
         let mut zoom = before.log2() + std::mem::take(&mut self.rail.zoom_delta);
@@ -996,6 +1002,11 @@ impl Editor {
                 None => (None, Mode::Scrub),
             };
             self.rail.gesture = Some(Gesture {
+                trim: segment
+                    .filter(|s| {
+                        s.category == Category::Video && matches!(mode, Mode::Left | Mode::Right)
+                    })
+                    .and_then(|s| VideoTrim::capture(&self.p, s)),
                 revision: self.revision,
                 mode,
                 segment,
@@ -1008,7 +1019,7 @@ impl Editor {
             }
             self.seek(scale.ms(pt.x), true);
         }
-        if let Some(drag) = self.rail.gesture
+        if let Some(drag) = self.rail.gesture.as_mut()
             && drag.revision == self.revision
             && let Some(pt) = point
         {
@@ -1036,17 +1047,22 @@ impl Editor {
                         }
                     }
                     let changed = drag.last_delta != Some(delta);
-                    self.rail.gesture.as_mut().unwrap().last_delta = Some(delta);
+                    drag.last_delta = Some(delta);
                     if drag.mode == Mode::Move && segment.category == Category::Video {
                         self.rail.target = Some(insertion(&self.p, at, Some(segment.id)));
                         ctx.set_cursor_icon(CursorIcon::Grabbing);
                     } else if changed {
-                        let next = adjust(&mut self.p, segment, drag.mode, delta, scale.end);
+                        let mode = drag.mode;
+                        let next = if let Some(trim) = &drag.trim {
+                            trim.adjust(&mut self.p, segment, mode, delta, scale.end)
+                        } else {
+                            adjust(&mut self.p, segment, mode, delta, scale.end)
+                        };
                         self.head = next.clamp(0, self.p.duration().saturating_sub(1).max(0));
                         if segment.category == Category::Video {
                             self.change(false);
                             if left_down {
-                                self.preview_trim(segment.id, drag.mode);
+                                self.preview_trim(segment.id, mode);
                             } else if self.trim_source.is_none() {
                                 self.refresh();
                             }
@@ -1064,7 +1080,7 @@ impl Editor {
         }
         if !left_down {
             if let Some(index) = self.rail.target.take()
-                && let Some(drag) = self.rail.gesture
+                && let Some(drag) = self.rail.gesture.as_ref()
                 && drag.revision == self.revision
                 && let Some(segment) = drag.segment
                 && self.p.reorder(segment.id, index).is_ok()
@@ -1119,22 +1135,96 @@ impl Editor {
     }
 }
 
-fn adjust(p: &mut Project, s: Segment, mode: Mode, delta: Ms, end: Ms) -> Ms {
-    let max = s
-        .media
-        .and_then(|id| p.media(id).ok())
-        .map_or(DAY, |m| m.duration_ms);
-    let limit = end.saturating_sub(1).max(0);
-    if let Some(c) = p.clips.iter_mut().find(|c| c.id == s.id) {
+// Deltas are relative to mouse-down. A change of direction must undo
+// any rounding of a feedback anchor by the previous drag sample. Keep
+// just the original timing and affected endpoints, never a whole project.
+struct VideoTrim {
+    index: usize,
+    span: Option<FrameSpan>,
+    pins: Vec<(usize, Id, Anchor, Option<Anchor>)>,
+}
+
+impl VideoTrim {
+    fn capture(p: &Project, s: Segment) -> Option<Self> {
+        let index = p.clips.iter().position(|c| c.id == s.id)?;
+        let pins = p
+            .feedback
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| {
+                let t = &n.target;
+                (t.first.item_id == s.id || t.last.is_some_and(|a| a.item_id == s.id))
+                    .then_some((i, n.id, t.first, t.last))
+            })
+            .collect();
+        Some(Self {
+            index,
+            span: p.clips[index].frame_span,
+            pins,
+        })
+    }
+
+    fn adjust(&self, p: &mut Project, s: Segment, mode: Mode, delta: Ms, end: Ms) -> Ms {
+        let left = mode == Mode::Left;
+        let original = if left { s.at } else { s.at + s.duration - 1 };
+        let Some(c) = p.clips.get_mut(self.index).filter(|c| c.id == s.id) else {
+            return original;
+        };
+        (c.in_ms, c.out_ms, c.frame_span) = (s.input, s.output, self.span);
+        (c.fade_in_ms, c.fade_out_ms) = s.fades;
+        for &(i, id, first, last) in &self.pins {
+            if let Some(note) = p.feedback.get_mut(i).filter(|n| n.id == id) {
+                note.target.first = first;
+                note.target.last = last;
+            }
+        }
+        if delta == 0 {
+            return original;
+        }
+        let retained = if left {
+            s.duration - delta
+        } else {
+            s.duration + delta
+        };
+        if retained < s.duration {
+            // A stretched final source millisecond may occupy several
+            // timeline milliseconds. Stop at the nearest encodable mark.
+            if s.output - s.input < 2 {
+                return original;
+            }
+            for length in retained.max(1)..s.duration {
+                let time = if left {
+                    s.at + s.duration - length
+                } else {
+                    s.at + length
+                };
+                let mark = p.source_cut(&p.clips[self.index], s.at, time);
+                if (left && mark == s.output) || (!left && mark == s.input) {
+                    continue;
+                }
+                if mark <= s.input || mark >= s.output {
+                    break;
+                }
+                return p
+                    .trim_video_at(time, left)
+                    .map_or(original, |at| if left { at } else { at - 1 });
+            }
+            return original;
+        }
+
+        let max = s
+            .media
+            .and_then(|id| p.media(id).ok())
+            .map_or(DAY, |m| m.duration_ms);
+        let c = &mut p.clips[self.index];
         let d = (delta as f64 * s.speed).round() as Ms;
-        let min = (s.speed.ceil() as Ms).min(s.output - s.input);
         // The other clips keep their original durations during the drag.
         let available = DAY - (end - s.duration);
         let span = ((available as f64 * s.speed).floor() as Ms).max(s.output - s.input);
         if mode == Mode::Left {
-            c.in_ms = (s.input + d).clamp((s.output - span).max(0), s.output - min);
+            c.in_ms = (s.input + d).clamp((s.output - span).max(0), s.input);
         } else {
-            c.out_ms = (s.output + d).clamp(s.input + min, max.min(s.input + span));
+            c.out_ms = (s.output + d).clamp(s.output, max.min(s.input + span));
         }
         // A preserved fractional edge can add a few milliseconds
         // at slow speeds. Stay on the valid side of the project limit.
@@ -1150,12 +1240,20 @@ fn adjust(p: &mut Project, s: Segment, mode: Mode, delta: Ms, end: Ms) -> Ms {
         }
         (c.fade_in_ms, c.fade_out_ms) = s.fades;
         limit_fades(c.duration(), &mut c.fade_in_ms, &mut c.fade_out_ms);
-        return if mode == Mode::Left {
+        if mode == Mode::Left {
             s.at
         } else {
             s.at + c.duration() - 1
-        };
+        }
     }
+}
+
+fn adjust(p: &mut Project, s: Segment, mode: Mode, delta: Ms, end: Ms) -> Ms {
+    let max = s
+        .media
+        .and_then(|id| p.media(id).ok())
+        .map_or(DAY, |m| m.duration_ms);
+    let limit = end.saturating_sub(1).max(0);
     if let Some(a) = p.sounds.iter_mut().find(|a| a.id == s.id) {
         match mode {
             Mode::Left => {
@@ -1348,16 +1446,78 @@ mod tests {
         p.validate().unwrap();
     }
     #[test]
+    fn dragging_to_a_reviewed_frame_matches_quick_trim_and_round_trips() -> anyhow::Result<()> {
+        use crate::feedback::Target;
+        let mut p = project();
+        p.fps_milli = 30000;
+        p.media[0].fps = 60.;
+        let clip = &mut p.clips[0];
+        clip.in_ms = 0;
+        clip.out_ms = 1000;
+        clip.speed = 1.;
+        clip.fade_in_ms = 50;
+        clip.fade_out_ms = 100;
+        for (at, to) in [
+            (333, None),
+            (300, Some(334)),
+            (333, Some(501)),
+            (330, None),
+            (492, None),
+        ] {
+            p.comment(Target::capture(&p, None, Some(at), to)?, "Here")?;
+        }
+        for speed in [2., 0.25, 0.42, 0.5, 0.75, 1.125, 1.5, 1.9, 2.25, 3.8, 4.] {
+            p.clips[0].speed = speed;
+            let at = p.feedback[0].target.locate(&p).unwrap().at_ms;
+            if speed == 2. {
+                assert_eq!(at, 167);
+            }
+            let segment = tracks(&p, 300.).1[0];
+            let duration = p.duration();
+            for mode in [Mode::Left, Mode::Right] {
+                let delta = if mode == Mode::Left {
+                    at
+                } else {
+                    at - duration
+                };
+                let mut expected = p.clone();
+                expected.trim_video_at(at, mode == Mode::Left)?;
+                let mut edit = p.clone();
+                let baseline = VideoTrim::capture(&edit, segment).unwrap();
+                let drag =
+                    |edit: &mut Project, d| baseline.adjust(edit, segment, mode, d, duration);
+                drag(&mut edit, delta);
+                assert_eq!(
+                    edit.feedback[0].target.locate(&edit),
+                    expected.feedback[0].target.locate(&expected),
+                    "speed {speed}, left {}",
+                    mode == Mode::Left
+                );
+                assert_eq!(edit, expected);
+                for d in [delta + 4, delta - 3, delta] {
+                    drag(&mut edit, d);
+                }
+                assert_eq!(edit, expected);
+                drag(&mut edit, 0);
+                assert_eq!(edit, p);
+                edit.validate()?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn dragging_back_restores_fades_and_source_range() {
         let mut p = project();
         let before = p.clone();
         let video = tracks(&p, 200.).1[0];
-        adjust(&mut p, video, Mode::Left, 3500, 4000);
+        let trim = VideoTrim::capture(&p, video).unwrap();
+        trim.adjust(&mut p, video, Mode::Left, 3500, 4000);
         assert_eq!(p.clips[0].in_ms, 8000);
         assert_eq!(p.clips[0].fade_in_ms, 500);
         assert_eq!(p.clips[0].fade_out_ms, 0);
         p.validate().unwrap();
-        adjust(&mut p, video, Mode::Left, 0, 4000);
+        trim.adjust(&mut p, video, Mode::Left, 0, 4000);
         assert_eq!(p, before);
     }
 
@@ -1368,8 +1528,9 @@ mod tests {
         let media = p.media[0].id;
         p.append(media, 0, Some(DAY - 4000)).unwrap();
         let video = tracks(&p, 200.).1[0];
-        adjust(&mut p, video, Mode::Right, 500, DAY);
-        adjust(&mut p, video, Mode::Left, -500, DAY);
+        let trim = VideoTrim::capture(&p, video).unwrap();
+        trim.adjust(&mut p, video, Mode::Right, 500, DAY);
+        trim.adjust(&mut p, video, Mode::Left, -500, DAY);
         assert_eq!(p.duration(), DAY);
         p.validate().unwrap();
     }
