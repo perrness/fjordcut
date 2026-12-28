@@ -11,7 +11,9 @@ scripts/build-app.sh
 open dist/Fjordcut.app
 ~~~
 
-Cargo reads Cargo.lock. On the first release build, scripts/build-codecs.sh fetches eight upstream source archives over HTTPS, verifies SHA-256 values, then builds an offline FFmpeg 9.1 executable and its codec libraries. Allow several minutes, disk space for intermediates and the compiler tools in PATH. Set JOBS=2 to limit codec compilation. No developer account, signing step, notarization, hosted build or CI workflow is involved. The linker supplies the local Mach-O signature required on Apple Silicon. A downloaded app may trigger [Gatekeeper](https://support.apple.com/en-us/102445).
+Cargo reads Cargo.lock. On the first release build, scripts/build-codecs.sh fetches eight upstream source archives over HTTPS, verifies SHA-256 values, then builds an offline FFmpeg 9.1 executable and its codec libraries. Allow several minutes, disk space for intermediates and the compiler tools in PATH. Set JOBS=2 to limit codec compilation. The build runs locally without a developer account or hosted CI. After all resources are installed, the script uses an ad hoc signature to seal the entire application. A linker signature covers only the bare executable. This local signature binds the resources and Info.plist to the app. It provides no developer identity or Apple notarization. Downloads can still prompt [Gatekeeper](https://support.apple.com/en-us/102445) on first launch.
+
+Build outside cloud-synced folders. If codesign reports Finder metadata on generated files, use a local checkout such as ~/repos/fjordcut. Leave macOS security settings enabled.
 
 The script reuses target/distribute/ffmpeg and target/distribute/licenses. Run scripts/build-codecs.sh again to rebuild from the cached archives. Alternatively unpack the matching codec source asset, run its included build-codecs.sh and set FJORDCUT_CODEC_DIR to that directory. All compiler tools must still be installed. Python is used at build and test time.
 
@@ -19,7 +21,14 @@ For a development run, scripts/setup-media.sh prepares target/fjord-media from t
 
 ## Packaging
 
-After local verification, run scripts/package.sh. It checks the eight source hashes, compares the binary with the one in the app, assembles the corresponding source, extracts and compares the ZIP, runs both extracted executables and writes two archives with SHA256SUMS.txt in dist/release. It never publishes files. Distribute the ZIP and source tar together.
+After local verification, run scripts/package.sh. It verifies the complete application with codesign before packing and after extraction, including nested code and sealed resources. It checks the eight upstream source archives, compares FFmpeg with the build, assembles the corresponding source, compares the unpacked tree and runs both executables. It keeps the checksums in dist/release for the maintainer and never publishes anything. Publish the app ZIP and corresponding source tar together. Only the ZIP is needed to install Fjordcut.
+
+Before publishing, extract a fresh copy and run the checks below on it. A missing or invalid resource seal blocks a release. Gatekeeper policy is a separate check. Expect macOS to flag the lack of notarization on an ad hoc build. Test the downloaded ZIP on a separate Mac when possible. Do not remove the download quarantine or change global security settings.
+
+~~~sh
+/usr/bin/codesign --verify --deep --strict --verbose=2 Fjordcut.app
+/usr/bin/codesign --display --verbose=2 Fjordcut.app
+~~~
 
 The MIT editor invokes FFmpeg as a separate program. Its version, configuration and copyright notice are in Contents/Resources/FFmpeg.txt. Contents/Resources/Licenses includes full license texts, Rust dependency notices and font licenses. See [third-party notices](../THIRD_PARTY.md). Do not substitute another binary without updating the notices and matching source. The Git tree excludes generated build products, standalone FFmpeg binaries and user projects. No DJI LUT is bundled.
 

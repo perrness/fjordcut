@@ -47,6 +47,12 @@ done
 install -m 644 assets/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 version="$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")"
+# The Apple Silicon linker signs the bare executable before the resources
+# exist. Seal the finished bundle locally so macOS can verify its integrity.
+# The standalone ffmpeg already has its own valid Mach-O signature.
+/usr/bin/codesign --verify --strict "$mac/ffmpeg"
+/usr/bin/codesign --force --sign - --timestamp=none "$app"
+/usr/bin/codesign --verify --deep --strict --all-architectures --verbose=2 "$app"
 test "$("$mac/fjordcut" --version)" = "Fjordcut $version"
 if [[ -e "$dest" ]]; then
     [[ ! -L "$dest" && "$(plutil -extract CFBundleIdentifier raw -o - "$dest/Contents/Info.plist")" = no.fjordcut.editor ]]

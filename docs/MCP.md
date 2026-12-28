@@ -55,7 +55,7 @@ Fjordcut gjør skanningen, bildeanalysen og beregningen av klippetider på Macen
 - **scan_status** viser tidskoder og forslag til motiver fra [Apple Vision](https://developer.apple.com/documentation/vision/vnclassifyimagerequest). Motiver kan være feil. Med **images=false** får agenten bare tekst. Skanningen analyserer stillbilder og kan overse noe mellom to bilder. Den transkriberer ikke tale.
 - **assemble_vlog** kan spare en åpning eller en avslutning, styre tempo per kapittel og foreslå klipp nær taktslagene i musikken. Agenten kan låse enkeltscener, justere varigheten og velge egne utsnitt.
 - **preview_timeline** med **review_from=0** sjekker midtbildet av opptil 50 ferdige klipp om gangen og gir korte tips. Et mørkt bilde kan være en helt riktig nattscene. Kontroller utsnittet og lytt gjennom viktige overganger før du godkjenner filmen.
-- Bruk [riktig kamera-LUT](../README.md#dji-og-farger) for den konkrete kameramodellen og loggprofilen. Med både D-Log M og vanlig video i samme prosjekt kan agenten legge kamera-LUT bare på klipp fra den aktuelle kilden.
+- Bruk [riktig kamera-LUT](../README.md#color-grading-and-dji-footage) for den konkrete kameramodellen og loggprofilen. Med både D-Log M og vanlig video i samme prosjekt kan agenten legge kamera-LUT bare på klipp fra den aktuelle kilden.
 
 ## MCP reference
 
@@ -219,4 +219,4 @@ inspect_media and preview_timeline both accept times_ms. Use view=frames for up 
 
 For longer films preview_timeline with review_from set to a zero-based clip index checks up to 50 clip centers and returns the six highest priority exceptions. A page can end early after about 15 seconds of work. Continue at next_offset until it is null. Add view=sheet for a single image when anything was flagged. A report can flag very dark or bright images, possible channel clipping, large changes in mean luma, very short shots and similar adjacent thumbnails. Titles and pillarboxing can affect the measures. Check the actual images before changing a grade.
 
-The resolutions are sd, hd, full_hd, qhd and uhd. The quality settings are compact, balanced, high and youtube. Use youtube with h264 and .mp4. Fixed profiles apply to ProRes, GIF and lossless audio. Check the extension against the [format table](../README.md#formater).
+The resolutions are sd, hd, full_hd, qhd and uhd. The quality settings are compact, balanced, high and youtube. Use youtube with h264 and .mp4. Fixed profiles apply to ProRes, GIF and lossless audio. Check the extension against the [format table](../README.md#formats).

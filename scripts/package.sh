@@ -3,6 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app="$PWD/dist/Fjordcut.app"
+verify_bundle() {
+    # A linker signature on a standalone Mach-O does not seal a macOS app.
+    # Check the complete bundle again after the consumer ZIP has been unpacked.
+    /usr/bin/codesign --verify --deep --strict --all-architectures --verbose=2 "$1"
+    test -s "$1/Contents/_CodeSignature/CodeResources"
+}
+verify_bundle "$app"
 codecs="${FJORDCUT_CODEC_DIR:-$PWD/target/distribute}"
 version="$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")"
 release="Fjordcut-$version"
@@ -46,6 +53,7 @@ cd "$tmp"
 tar --uid 0 --gid 0 --uname root --gname wheel --no-xattrs --no-mac-metadata -cf "$src.tar" "$src"
 ditto -c -k --norsrc --keepParent "$app" "$release-macOS-arm64.zip"
 ditto -x -k "$release-macOS-arm64.zip" check
+verify_bundle "$tmp/check/Fjordcut.app"
 diff -qr "$app" check/Fjordcut.app
 test "$(check/Fjordcut.app/Contents/MacOS/fjordcut --version)" = "Fjordcut $version"
 check/Fjordcut.app/Contents/MacOS/ffmpeg -L 2>&1 | cmp - "$codecs/licenses/FFmpeg.txt"

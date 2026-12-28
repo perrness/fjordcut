@@ -1,8 +1,10 @@
 # Fjordcut for Apple Silicon
 
-[Download the Apple Silicon app](https://github.com/perrness/fjordcut/releases/tag/v0.1.1) · [Full manual and shortcuts](Manual-en.md) · [Agent guide](MCP.md#mcp-reference) · [Build locally](Development.md)
+[Download the Apple Silicon app](https://github.com/perrness/fjordcut/releases/download/v0.1.2/Fjordcut-0.1.2-macOS-arm64.zip) · [Full manual and shortcuts](Manual-en.md) · [Agent guide](MCP.md#mcp-reference) · [Build locally](Development.md)
 
-Unzip the macOS arm64 package and move Fjordcut to Applications. This early release targets macOS 13 and later. It has no Developer ID signature or notarization. Check the source and release checksums before opening it. See [Apple's guidance](https://support.apple.com/en-us/102445). No account is required by the editor. Bring your own agent if you want one. Keep a copy of important projects and original media.
+Download just the ZIP for Apple Silicon and macOS 13 or later. Unzip it, move **Fjordcut** to **Applications** and open it there. Quit any older copy before replacing it. No account is required by the editor. Keep a copy of important projects and original media.
+
+The app has a local ad hoc signature and no Apple Developer ID or notarization. If macOS cannot verify the developer, only proceed if you trust the download. After trying to open it, use **System Settings → Privacy & Security → Open Anyway** if offered. If macOS says the app is damaged, stop and get a fresh copy from [GitHub Releases](https://github.com/perrness/fjordcut/releases/latest). See [Apple's guidance](https://support.apple.com/en-us/102445).
 
 **F1** opens the searchable manual. Press **⌘/** for shortcuts. Press **J**, **K** and **L** for silent reverse, stop and forward playback. Mark a range with **I** and **O**. Play with **P** or loop with **⇧P**. **U** auditions local songs. Use **A** for the existing mix, **B** for a trial, **Enter** to apply or **Esc** to cancel.
 
