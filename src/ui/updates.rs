@@ -1,24 +1,58 @@
 //! GitHub Releases for the desktop app. The CLI and MCP never check for updates.
-use super::{Editor, Workers, chrome::btn, style::*};
+use super::{Dialog, Editor, Workers, chrome::btn, state_folder, style::*};
 use crate::language::{tr, translated};
 use anyhow::{Result, ensure};
-use eframe::egui::{OpenUrl, RichText, Ui};
+use eframe::egui::{Context, ProgressBar, RichText, Ui};
 use egui_phosphor::regular as i;
 use semver::Version;
 use serde::Deserialize;
 use std::{
+    ffi::{CString, c_char},
+    fs,
+    path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
 
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
+const RESTART: &str = "update-restart.json";
+
+// Only an explicit restart should reopen a project. A normal quit after
+// downloading an update must still lead back to the welcome screen.
+fn remember_project(dir: &Path, version: &str, path: &Path) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut file, &(version, path))?;
+    file.persist(dir.join(RESTART))?;
+    Ok(())
+}
+
+pub(super) fn take_restart_project(dir: &Path, recent: &[PathBuf]) -> Option<PathBuf> {
+    let file = dir.join(RESTART);
+    let modified = fs::metadata(&file).ok()?.modified().ok()?;
+    let data = fs::read(&file).ok()?;
+    fs::remove_file(file).ok()?;
+    let (version, path): (String, PathBuf) = serde_json::from_slice(&data).ok()?;
+    (version == INSTALLED
+        && modified.elapsed().ok()? < Duration::from_secs(300)
+        && recent.contains(&path)
+        && path.is_file())
+    .then_some(path)
+}
+
+unsafe extern "C" {
+    fn fc_update_begin(version: *const c_char, url: *const c_char) -> bool;
+    fn fc_update_event() -> *mut c_char;
+    fn fc_update_cancel() -> bool;
+    fn fc_update_install() -> bool;
+}
 
 #[derive(Debug)]
 pub(super) struct Update {
     version: String,
-    url: String,
+    pub(super) url: String,
     notes: String,
+    bytes: u64,
 }
 
 fn newer_release(data: &[u8], installed: &str) -> Result<Option<Update>> {
@@ -49,17 +83,21 @@ fn newer_release(data: &[u8], installed: &str) -> Result<Option<Update>> {
 
     // Match scripts/package.sh. Never open a URL supplied by the response.
     let filename = format!("Fjordcut-{version}-macOS-arm64.zip");
-    ensure!(
+    let uploaded = |name: &str| {
         release
             .assets
             .iter()
-            .any(|a| a.name == filename && a.state == "uploaded" && a.size > 0),
-        "Missing Mac app ZIP"
-    );
+            .find(|a| a.name == name && a.state == "uploaded" && a.size > 0)
+    };
+    let Some(zip) = uploaded(&filename) else {
+        anyhow::bail!("Missing Mac app ZIP");
+    };
+    ensure!(uploaded("appcast.xml").is_some(), "Missing update feed");
     Ok(Some(Update {
         version: version.to_string(),
         url: format!("{RELEASES}/download/{tag}/{filename}"),
         notes: format!("{RELEASES}/tag/{tag}"),
+        bytes: zip.size,
     }))
 }
 
@@ -93,21 +131,53 @@ pub(super) fn check() -> Result<Option<Update>> {
     newer_release(&response.stdout, INSTALLED)
 }
 
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Install {
+    #[default]
+    Idle,
+    Connecting,
+    Downloading(u8),
+    Preparing,
+    Ready,
+    Installing,
+    Failed(String),
+    Rejected,
+    Unavailable,
+}
+
+impl Install {
+    fn active(&self) -> bool {
+        matches!(
+            self,
+            Self::Connecting
+                | Self::Downloading(_)
+                | Self::Preparing
+                | Self::Ready
+                | Self::Installing
+        )
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Updates {
     pub(super) available: Option<Update>,
     next_check: Option<Instant>,
     pub(super) checking: bool,
     failed: bool,
+    pub(super) install: Install,
 }
 
 impl Updates {
     pub(super) fn due(&self) -> bool {
-        !self.checking && self.next_check.is_none_or(|time| Instant::now() >= time)
+        !self.checking
+            && !self.install.active()
+            && self.next_check.is_none_or(|time| Instant::now() >= time)
     }
 
     pub(super) fn start(&mut self, workers: &Workers) {
-        if !self.checking {
+        if !self.checking && !self.install.active() {
+            self.install = Install::Idle;
             self.checking = true;
             workers.check_updates();
         }
@@ -121,35 +191,104 @@ impl Updates {
         self.available = result.ok().flatten();
     }
 
-    // Return the space taken up in the title bar, including the button gap.
-    pub(super) fn badge(&self, ui: &Ui, right: f32, top: f32) -> f32 {
+    fn download(&mut self) {
         let Some(update) = &self.available else {
+            return;
+        };
+        if self.install.active() || self.checking {
+            return;
+        }
+        // Both strings are built locally from a parsed stable version.
+        let version = CString::new(update.version.as_str()).unwrap();
+        let url = CString::new(update.url.as_str()).unwrap();
+        self.install = if unsafe { fc_update_begin(version.as_ptr(), url.as_ptr()) } {
+            Install::Connecting
+        } else {
+            Install::Unavailable
+        };
+    }
+
+    pub(super) fn cancel(&mut self) {
+        if unsafe { fc_update_cancel() } {
+            self.install = Install::Idle;
+        }
+    }
+
+    pub(super) fn poll(&mut self, ctx: &Context) {
+        if !self.install.active() {
+            return;
+        }
+        let event = unsafe { fc_update_event() };
+        if !event.is_null() {
+            self.install = unsafe { crate::media::answer(event) }.unwrap_or(Install::Rejected);
+        }
+        if !matches!(self.install, Install::Ready) {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+    }
+}
+
+impl Editor {
+    // Return the space taken up in the title bar, including the button gap.
+    pub(super) fn update_badge(&mut self, ui: &Ui, right: f32, top: f32) -> f32 {
+        let Some(update) = &self.updates.available else {
             return 0.;
         };
-        let label = tr("Oppdatering tilgjengelig", "Update available");
+        let label = match self.updates.install {
+            Install::Connecting => tr("Kobler til …", "Connecting…").into(),
+            Install::Downloading(p) => translated!("Laster ned {p} %", "Downloading {p}%"),
+            Install::Preparing => tr("Klargjør …", "Preparing…").into(),
+            Install::Ready => tr("Klar til omstart", "Ready to restart").into(),
+            Install::Installing => tr("Installerer …", "Installing…").into(),
+            _ => tr("Oppdatering tilgjengelig", "Update available").to_owned(),
+        };
+        // Keep the target stable while the percentage changes between mouse down and up.
+        let measure = if matches!(self.updates.install, Install::Downloading(_)) {
+            tr("Laster ned 100 %", "Downloading 100%").to_owned()
+        } else {
+            label.clone()
+        };
         let width = ui
             .painter()
-            .layout_no_wrap(label.into(), body(13.5), ACCENT)
+            .layout_no_wrap(measure, body(13.5), ACCENT)
             .size()
             .x
             .ceil()
             + 46.;
         let r = at(right - width, top, width, 33.);
         let version = &update.version;
-        if action(ui, r, i::DOWNLOAD_SIMPLE, label, Btn::Active)
-            .on_hover_text(translated!(
-                "Last ned Fjordcut {version} for Mac fra GitHub (.zip)",
-                "Download Fjordcut {version} for Mac from GitHub (.zip)"
-            ))
-            .clicked()
+        let start = self.updates.install == Install::Idle && !self.updates.checking;
+        let mb = update.bytes.div_ceil(1_000_000);
+        let tip = if start {
+            translated!(
+                "Last ned Fjordcut {version} ({mb} MB)",
+                "Download Fjordcut {version} ({mb} MB)"
+            )
+        } else {
+            translated!(
+                "Vis oppdatering til Fjordcut {version}",
+                "Show update to Fjordcut {version}"
+            )
+        };
+        if action_with_id(
+            ui,
+            "update-badge",
+            r,
+            i::DOWNLOAD_SIMPLE,
+            &label,
+            Btn::Active,
+        )
+        .on_hover_text(tip)
+        .clicked()
         {
-            ui.ctx().open_url(OpenUrl::new_tab(&update.url));
+            self.show_dialog(Dialog::Updates);
+            if start {
+                self.updates.download();
+            }
         }
         width + 11.
     }
-}
 
-impl Editor {
     pub(super) fn updates_modal(&mut self, ui: &mut Ui) {
         ui.label(RichText::new(format!("Fjordcut {INSTALLED}")).color(SUB));
         ui.add_space(3.);
@@ -171,24 +310,8 @@ impl Editor {
             ) {
                 self.updates.start(&self.workers);
             }
-        } else if let Some(update) = &self.updates.available {
-            let version = &update.version;
-            if btn(
-                ui,
-                i::DOWNLOAD_SIMPLE,
-                &translated!("Last ned Fjordcut {version}", "Download Fjordcut {version}"),
-                Btn::Primary,
-            ) {
-                ui.ctx().open_url(OpenUrl::new_tab(&update.url));
-            }
-            ui.hyperlink_to(
-                tr("Se endringene på GitHub", "Release notes on GitHub"),
-                &update.notes,
-            );
-            ui.label(tr(
-                "Avslutt Fjordcut etter nedlastingen. Pakk ut ZIP-filen ved behov og erstatt appen i Programmer.",
-                "After downloading, quit Fjordcut. Unzip the file if needed and replace the app in Applications.",
-            ));
+        } else if self.updates.available.is_some() {
+            self.install_controls(ui);
         } else {
             ui.colored_label(
                 ACCENT,
@@ -210,6 +333,149 @@ impl Editor {
             self.perform(|s| s.prefs.save());
         }
     }
+
+    fn install_controls(&mut self, ui: &mut Ui) {
+        let update = self.updates.available.as_ref().unwrap();
+        let version = &update.version;
+        let mb = update.bytes.div_ceil(1_000_000);
+        ui.strong(format!("Fjordcut {version}  ·  {mb} MB"));
+        ui.add_space(4.);
+        match &self.updates.install {
+            Install::Idle => {
+                if btn(
+                    ui,
+                    i::DOWNLOAD_SIMPLE,
+                    tr("Last ned oppdatering", "Download update"),
+                    Btn::Primary,
+                ) {
+                    self.updates.download();
+                }
+            }
+            Install::Connecting | Install::Downloading(_) => {
+                if let Install::Downloading(p) = self.updates.install {
+                    ui.add(
+                        ProgressBar::new(p as f32 / 100.)
+                            .show_percentage()
+                            .fill(ACCENT),
+                    );
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(tr("Henter oppdateringen …", "Getting the update…"));
+                    });
+                }
+                ui.label(tr(
+                    "Du kan lukke dette vinduet og redigere videre. Når oppdateringen er klar, installeres den neste gang du avslutter.",
+                    "You can close this window and keep editing. Once ready, the update will install when you quit.",
+                ));
+                if btn(
+                    ui,
+                    i::X,
+                    tr("Avbryt nedlasting", "Cancel download"),
+                    Btn::Soft,
+                ) {
+                    self.updates.cancel();
+                }
+            }
+            Install::Preparing | Install::Installing => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(if self.updates.install == Install::Preparing {
+                        tr("Kontrollerer og pakker ut …", "Verifying and unpacking…")
+                    } else {
+                        tr("Installerer oppdateringen …", "Installing the update…")
+                    });
+                });
+            }
+            Install::Ready => {
+                let busy = self.work_in_progress();
+                ui.label(if busy {
+                    tr("Vent til jobben er ferdig før du starter på nytt.", "Wait for the current job to finish before restarting.")
+                } else {
+                    tr("Fjordcut lagrer prosjektet og åpner det igjen etter omstart. Du kan også fortsette å redigere og oppdatere når du avslutter.", "Fjordcut saves and reopens your project on restart. You can also keep editing and update when you quit.")
+                });
+                if btn(
+                    ui,
+                    i::ARROWS_CLOCKWISE,
+                    tr("Installer og start på nytt", "Install and restart"),
+                    if busy { Btn::Disabled } else { Btn::Primary },
+                ) && !busy
+                {
+                    self.perform(Self::restart_for_update);
+                }
+            }
+            Install::Unavailable => {
+                ui.label(tr(
+                    "Kan ikke oppdatere denne kopien direkte. Kopier lenken og lim den inn i nettleseren.",
+                    "This copy cannot update itself. Copy the link and paste it into your browser.",
+                ));
+                if btn(
+                    ui,
+                    i::COPY,
+                    tr("Kopier nedlastingslenke", "Copy download link"),
+                    Btn::Soft,
+                ) {
+                    ui.ctx().copy_text(update.url.clone());
+                    self.notify(tr("Lenken er kopiert", "Link copied"));
+                }
+            }
+            Install::Failed(_) | Install::Rejected => {
+                ui.colored_label(
+                    ALERT,
+                    tr("Oppdateringen ble stoppet.", "The update was stopped."),
+                );
+                if let Install::Failed(error) = &self.updates.install {
+                    ui.label(error);
+                } else {
+                    ui.label(tr(
+                        "Kunne ikke bekrefte oppdateringen. Se etter nye versjoner igjen.",
+                        "Could not verify the update. Check for updates again.",
+                    ));
+                }
+                if btn(
+                    ui,
+                    i::ARROWS_CLOCKWISE,
+                    tr("Sjekk på nytt", "Check again"),
+                    Btn::Soft,
+                ) {
+                    self.updates.start(&self.workers);
+                }
+            }
+        }
+        if let Some(update) = &self.updates.available {
+            ui.hyperlink_to(
+                tr("Se endringene på GitHub", "Release notes on GitHub"),
+                &update.notes,
+            );
+        }
+    }
+
+    pub(super) fn restart_for_update(&mut self) -> Result<()> {
+        ensure!(
+            self.updates.install == Install::Ready,
+            "Update is not ready"
+        );
+        ensure!(
+            !self.work_in_progress(),
+            tr("Vent med omstart", "Wait before restarting")
+        );
+        self.save()?;
+        ensure!(
+            !self.dirty,
+            tr("Prosjektet er ikke lagret", "Project not saved")
+        );
+        self.remember_position(true);
+        if let (Some(store), Some(update)) = (&self.store, &self.updates.available) {
+            remember_project(&state_folder(), &update.version, &store.path)?;
+        }
+        if unsafe { fc_update_install() } {
+            self.updates.install = Install::Installing;
+        } else {
+            let _ = fs::remove_file(state_folder().join(RESTART));
+            self.updates.install = Install::Rejected;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -217,13 +483,48 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    #[test]
+    fn resumes_a_recent_project_once_on_the_requested_version_only() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dir = dir.path();
+        let project = dir.join("På fjellet.fjord");
+        fs::write(&project, "")?;
+        let recent = std::slice::from_ref(&project);
+        remember_project(dir, "another-version", &project)?;
+        assert_eq!(take_restart_project(dir, recent), None);
+        remember_project(dir, INSTALLED, &project)?;
+        assert_eq!(take_restart_project(dir, &[]), None);
+        remember_project(dir, INSTALLED, &project)?;
+        assert_eq!(take_restart_project(dir, recent), Some(project.clone()));
+        assert_eq!(take_restart_project(dir, recent), None);
+        Ok(())
+    }
+
+    #[test]
+    fn checks_cannot_replace_a_download_or_pending_install() {
+        let mut updates = Updates::default();
+        for stage in [
+            Install::Connecting,
+            Install::Downloading(35),
+            Install::Preparing,
+            Install::Ready,
+            Install::Installing,
+        ] {
+            updates.install = stage;
+            assert!(!updates.due());
+        }
+        updates.install = Install::Failed("offline".into());
+        assert!(updates.due());
+    }
+
     fn release() -> Value {
         json!({
             "tag_name": "v0.1.10", "draft": false, "prerelease": false,
             "assets": [
                 {"name": "Fjordcut-0.1.10-codec-sources.tar", "state": "uploaded", "size": 49_060_864},
                 {"name": "Fjordcut-0.1.10-macOS-arm64.zip", "state": "uploaded", "size": 29_426_639,
-                 "browser_download_url": "https://example.org/other.zip"}
+                 "browser_download_url": "https://example.org/other.zip"},
+                {"name": "appcast.xml", "state": "uploaded", "size": 1024}
             ]
         })
     }
@@ -271,6 +572,9 @@ mod tests {
             ("/assets/1/name", json!("Fjordcut-0.1.9-macOS-arm64.zip")),
             ("/assets/1/state", json!("starter")),
             ("/assets/1/size", json!(0)),
+            ("/assets/2/name", json!("other.xml")),
+            ("/assets/2/state", json!("starter")),
+            ("/assets/2/size", json!(0)),
             ("/assets", json!([])),
         ] {
             let mut data = release();

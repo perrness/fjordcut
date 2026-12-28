@@ -8,10 +8,19 @@
     <key>CFBundleIdentifier</key><string>no.fjordcut.editor</string>
     <key>CFBundleExecutable</key><string>fjordcut</string>
     <key>CFBundleIconFile</key><string>Fjordcut.icns</string>
-    <key>CFBundleShortVersionString</key><string>0.1.4</string>
-    <key>CFBundleVersion</key><string>5</string>
+    <key>CFBundleShortVersionString</key><string>0.1.5</string>
+    <key>CFBundleVersion</key><string>6</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>SUFeedURL</key><string>https://github.com/perrness/fjordcut/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>lyIpuiW71P/j0XxrMulBVmFdDxo3YNhzbyhCDSTeOdM=</string>
+    <key>SUEnableAutomaticChecks</key><false/>
+    <key>SUAllowsAutomaticUpdates</key><false/>
+    <key>SUAllowsPackageUpdates</key><false/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
+    <key>SURequireSignedFeed</key><true/>
+    <key>SURequireFeedBundleIdentifier</key><true/>
+    <key>SUAllowsKeyRotationBeforeExtraction</key><false/>
     <key>NSDocumentsFolderUsageDescription</key><string>Fjordcut needs access to the project's media and export folder.</string>
     <key>NSDesktopFolderUsageDescription</key><string>Fjordcut needs access to the project's media and export folder.</string>
     <key>NSDownloadsFolderUsageDescription</key><string>Fjordcut needs access to the project's media and export folder.</string>

@@ -2,13 +2,13 @@
 
 A local video editor for Apple Silicon Macs. Cut a trip by hand, ask Codex or Claude Code for a rough cut, or switch between the two in the same project.
 
-**[Download Fjordcut 0.1.4 for Mac](https://github.com/perrness/fjordcut/releases/download/v0.1.4/Fjordcut-0.1.4-macOS-arm64.zip)** · [Release notes](https://github.com/perrness/fjordcut/releases/tag/v0.1.4) · [Manual](docs/Manual-en.md) · [Shortcuts](docs/Manual-en.md#shortcuts) · [Norwegian manual](docs/Manual-no.md)
+**[Download Fjordcut 0.1.5 for Mac](https://github.com/perrness/fjordcut/releases/download/v0.1.5/Fjordcut-0.1.5-macOS-arm64.zip)** · [Release notes](https://github.com/perrness/fjordcut/releases/tag/v0.1.5) · [Manual](docs/Manual-en.md) · [Shortcuts](docs/Manual-en.md#shortcuts) · [Norwegian manual](docs/Manual-no.md)
 
 ![Fjordcut showing the library, a travel film in the viewer, color adjustments and a five-track timeline](docs/editor.png)
 
 ## Install and open
 
-You need **Apple Silicon and macOS 13 or later**. Download just the app ZIP above (about 566 MB). It includes Whisper Turbo for offline subtitles.
+You need **Apple Silicon and macOS 13 or later**. Download just the app ZIP above (about 570 MB). It includes Whisper Turbo for offline subtitles.
 
 1. Double-click the ZIP if your browser has not already unpacked it.
 2. Drag **Fjordcut** to **Applications**. If you have a previous copy, quit it first and replace the app. Your projects are separate.
@@ -18,13 +18,17 @@ You need **Apple Silicon and macOS 13 or later**. Download just the app ZIP abov
 
 ### Get updates
 
-Fjordcut checks GitHub at startup and every 12 hours while open. When a newer version is ready, click **Update available** at the top right to download the Mac ZIP in your browser. Quit Fjordcut and replace it in Applications. Use **Fjordcut → Check for Updates…** to check manually, read the release notes or turn off automatic checks. The check sends no project data.
+**On 0.1.4 or earlier?** Follow the installation steps above once to get the built-in updater.
+
+From 0.1.5, click **Update available** at the top right to download and verify the signed update inside Fjordcut. You can close the dialog and keep editing. Choose **Install and restart** to save and reopen your project, or let the ready update install when you quit. macOS may ask for permission to replace the app.
+
+Fjordcut checks GitHub at startup and every 12 hours while open. Use **Fjordcut → Check for Updates…** to check manually, read the release notes or turn off automatic checks. The check sends no project data.
 
 ### If macOS blocks the first launch
 
 This build uses a local ad hoc signature. It has no Apple Developer ID or notarization. If macOS cannot verify the developer, first make sure you trust the download. After trying to open it, go to **System Settings → Privacy & Security → Open Anyway** if available. A managed Mac may restrict this option. See [Apple’s instructions](https://support.apple.com/en-us/102445).
 
-If you downloaded 0.1.0 or 0.1.1 and saw a **damaged** alert, replace the old app with 0.1.4. Those builds lacked a signature covering the full bundle. If macOS reports that a current download is damaged, stop and get a fresh copy from [GitHub Releases](https://github.com/perrness/fjordcut/releases/latest). Keep system protections enabled.
+If you downloaded 0.1.0 or 0.1.1 and saw a **damaged** alert, replace the old app with 0.1.5. Those builds lacked a signature covering the full bundle. If macOS reports that a current download is damaged, stop and get a fresh copy from [GitHub Releases](https://github.com/perrness/fjordcut/releases/latest). Keep system protections enabled.
 
 ## Make your first cut
 
@@ -123,4 +127,4 @@ The screenshots come from the app’s window tests with an English example proje
 
 ## License
 
-The editor is available under the [MIT license](LICENSE). Keep the copyright notice and license text when redistributing it. The bundled [FFmpeg executable](THIRD_PARTY.md) includes x264 and x265 and is distributed separately under GPLv2. Its [corresponding source, build script and licenses](https://github.com/perrness/fjordcut/releases/download/v0.1.4/Fjordcut-0.1.4-codec-sources.tar) are provided alongside the app. Other components retain their own terms. See [FFmpeg’s legal information](https://ffmpeg.org/legal.html) for licensing and patent considerations.
+The editor is available under the [MIT license](LICENSE). Keep the copyright notice and license text when redistributing it. The bundled [FFmpeg executable](THIRD_PARTY.md) includes x264 and x265 and is distributed separately under GPLv2. Its [corresponding source, build script and licenses](https://github.com/perrness/fjordcut/releases/download/v0.1.5/Fjordcut-0.1.5-codec-sources.tar) are provided alongside the app. Other components retain their own terms. See [FFmpeg’s legal information](https://ffmpeg.org/legal.html) for licensing and patent considerations.

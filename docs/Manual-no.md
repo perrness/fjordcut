@@ -18,7 +18,11 @@ Trykk ⌘E for å lage en film. En MP4-fil med H.264 i 1080p er et praktisk før
 
 ### Oppdater Fjordcut
 
-Når en ny versjon er klar, klikker du på Oppdatering tilgjengelig øverst til høyre. Nettleseren laster ned appen fra GitHub. Pakk ut ZIP-filen hvis det trengs, avslutt Fjordcut og erstatt appen i Programmer. Prosjektene dine ligger separat.
+Klikk på Oppdatering tilgjengelig øverst til høyre. Fjordcut laster ned oppdateringen og kontrollerer signaturen. Du kan avbryte nedlastingen eller lukke vinduet og redigere videre. Klikk på fremdriften øverst for å åpne vinduet igjen.
+
+Når det står Klar til omstart, velger du Installer og start på nytt. Fjordcut lagrer prosjektet og åpner det igjen etter omstart. Vent til eventuell import eller eksport er ferdig. Du kan også fortsette å jobbe og la oppdateringen installeres når du avslutter. macOS kan be om tillatelse til å erstatte appen.
+
+Fra versjon 0.1.4 eller eldre må du installere den nye appen manuelt én gang. Avslutt Fjordcut, pakk ut ZIP-filen fra GitHub og erstatt appen i Programmer. Prosjektene dine ligger separat.
 
 Fjordcut ser etter oppdateringer på GitHub ved oppstart og hver tolvte time mens appen er åpen. Hvis sjekken mislykkes, prøver appen igjen etter én time. Ingen prosjektdata sendes.
 

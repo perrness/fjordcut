@@ -85,8 +85,9 @@ impl Editor {
             }
             return;
         }
-        if matches!(self.test.mode.as_str(), "updates" | "updates-manual") {
-            // Capture the egui handoff before the platform can launch a browser.
+        if self.test.mode.starts_with("updates") {
+            use updates::Install;
+            // A download must stay inside Fjordcut even if macOS can't open a browser.
             let mut links = vec![];
             ctx.output_mut(|o| {
                 o.commands.retain(|cmd| {
@@ -97,24 +98,119 @@ impl Editor {
                     true
                 });
             });
+            assert!(links.is_empty(), "Unexpected browser handoff: {links:?}");
             match self.test.input {
                 0 if self.test.mode == "updates-manual" => {
                     assert!(!self.prefs.automatic_updates && self.updates.due());
+                    assert!(self.store.as_ref().unwrap().path.ends_with("updates.fjord"));
                     assert!(unsafe { fc_choose_menu(c"updates".as_ptr()) });
                     self.test.input = 4;
                 }
                 0 if self.updates.available.is_some() => {
+                    let update = self.updates.available.as_mut().unwrap();
+                    assert_eq!(
+                        update.url,
+                        "https://github.com/perrness/fjordcut/releases/download/v9.8.7/Fjordcut-9.8.7-macOS-arm64.zip"
+                    );
+                    // The signed updater test uses only a disposable bundle and a loopback server.
+                    if self.test.mode == "updates-install" {
+                        let port: u16 = std::env::var("FJORDCUT_SMOKE_PORT")
+                            .unwrap()
+                            .parse()
+                            .unwrap();
+                        update.url =
+                            format!("http://127.0.0.1:{port}/Fjordcut-9.8.7-macOS-arm64.zip");
+                        if std::env::var("FJORDCUT_SMOKE_CASE").unwrap() == "install" {
+                            let store = Store::new(&folder.join("test.fjord")).unwrap();
+                            let snap = store.create(Project::new("Before")).unwrap();
+                            self.use_project(store, snap);
+                        }
+                    }
                     ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(1050., 680.)));
                     self.test.input = 1;
                 }
+                3 if self.test.mode == "updates-install" => {
+                    assert!(self.dialog == Some(Dialog::Updates));
+                    let case = std::env::var("FJORDCUT_SMOKE_CASE").unwrap();
+                    match &self.updates.install {
+                        Install::Downloading(1..=99) if case == "cancel" => {
+                            let retry = folder.join("cancelled").exists();
+                            self.updates.cancel();
+                            assert_eq!(self.updates.install, Install::Idle);
+                            if retry {
+                                self.test.input = 8;
+                                ctx.send_viewport_cmd(ViewportCommand::Close);
+                            } else {
+                                self.dialog = None;
+                                self.test.input = 17;
+                            }
+                        }
+                        Install::Ready if case == "quit" => {
+                            self.test.input = 8;
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                        Install::Ready => {
+                            assert_eq!(case, "install");
+                            if !Self::save_shot(ctx, &folder.join("ready.png")) {
+                                ctx.send_viewport_cmd(ViewportCommand::Screenshot(
+                                    Default::default(),
+                                ));
+                                return;
+                            }
+                            self.dirty = true;
+                            self.importing = true;
+                            assert!(self.restart_for_update().is_err());
+                            assert!(self.dirty);
+                            self.importing = false;
+                            let inode = self.saved_inode;
+                            self.saved_inode = 0;
+                            assert!(self.restart_for_update().is_err());
+                            assert!(self.dialog == Some(Dialog::Conflict));
+                            assert_eq!(self.updates.install, Install::Ready);
+                            self.saved_inode = inode;
+                            self.dirty = false;
+                            self.show_dialog(Dialog::Updates);
+                            self.test.input = 9;
+                        }
+                        Install::Failed(_) | Install::Rejected => {
+                            eprintln!("Stopped update: {:?}", self.updates.install);
+                            assert!(
+                                matches!(case.as_str(), "bad-feed" | "bad-zip" | "wrong-url"),
+                                "{case}"
+                            );
+                            self.test.input = 8;
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                        Install::Idle | Install::Unavailable => panic!("Installer did not start"),
+                        _ => {}
+                    }
+                }
+                11 => {
+                    assert_eq!(self.updates.install, Install::Installing);
+                    assert!(!self.dirty);
+                }
+                // Wait for the test server to observe cancellation, then click again.
+                17 if folder.join("cancelled").exists() => self.test.input = 1,
                 3 => {
-                    assert_eq!(
-                        links,
-                        [
-                            "https://github.com/perrness/fjordcut/releases/download/v9.8.7/Fjordcut-9.8.7-macOS-arm64.zip"
-                        ]
+                    assert!(self.dialog == Some(Dialog::Updates));
+                    assert_eq!(self.updates.install, Install::Unavailable);
+                    self.dialog = None;
+                    self.updates.install = Install::Downloading(23);
+                    self.test.input = 13;
+                }
+                16 => {
+                    assert!(
+                        self.dialog == Some(Dialog::Updates),
+                        "Lost click during progress"
                     );
+                    assert_eq!(self.updates.install, Install::Downloading(42));
+                    self.dialog = None;
+                    self.updates.install = Install::Idle;
                     self.updates.available = None;
+                    // AppKit menu availability is refreshed before ui_test on the next frame.
+                    self.test.input = 12;
+                }
+                12 => {
                     assert!(unsafe { fc_choose_menu(c"updates".as_ptr()) });
                     self.test.input = 4;
                 }
@@ -131,7 +227,7 @@ impl Editor {
                     assert!(!self.prefs.automatic_updates);
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
-                _ => assert!(links.is_empty()),
+                _ => {}
             }
             return;
         }
@@ -636,22 +732,35 @@ impl Editor {
             }
             return;
         }
-        if self.test.mode == "updates" {
+        if matches!(self.test.mode.as_str(), "updates" | "updates-install") {
             let pos = match step {
-                1 | 2 if (w - 1050.).abs() < 1. => {
+                1 | 2 | 13..=15 if (w - 1050.).abs() < 1. => {
                     pos2(w - if self.store.is_some() { 230. } else { 100. }, 30.)
                 }
                 5 | 6 => {
                     let panel = ctx.memory(|m| m.area_rect(egui::Id::new("modal"))).unwrap();
                     panel.left_bottom() + egui::vec2(40., -38.)
                 }
+                9 | 10 => {
+                    if step == 10 {
+                        self.p.name = "Saved on restart".into();
+                        self.dirty = true;
+                    }
+                    let panel = ctx.memory(|m| m.area_rect(egui::Id::new("modal"))).unwrap();
+                    pos2(panel.center().x, panel.bottom() - 115.)
+                }
                 _ => return,
             };
             // A background Mac window can wait longer than egui's click
             // timeout between repaints. Send a short click after hovering.
             pointer(pos.x, pos.y, None);
-            if matches!(step, 2 | 6) {
+            if matches!(step, 2 | 6 | 10) {
                 pointer(pos.x, pos.y, Some(true));
+                pointer(pos.x, pos.y, Some(false));
+            } else if step == 14 {
+                pointer(pos.x, pos.y, Some(true));
+            } else if step == 15 {
+                self.updates.install = updates::Install::Downloading(42);
                 pointer(pos.x, pos.y, Some(false));
             }
             self.test.input += 1;

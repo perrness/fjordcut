@@ -310,7 +310,7 @@ impl Editor {
             brief: Default::default(),
             subtitles: Default::default(),
         };
-        if let Some(path) = path
+        if let Some(path) = path.or(updates::take_restart_project(&state_folder(), &s.recent))
             && let Err(e) = s.open(&path)
         {
             s.error(e);
@@ -1174,6 +1174,10 @@ impl Editor {
         self.dialog = Some(dialog);
     }
 
+    fn work_in_progress(&self) -> bool {
+        self.render.as_ref().is_some_and(Job::running) || self.importing
+    }
+
     fn update_project(&mut self, ctx: &Context) {
         if !self.importing
             && self.dialog.is_none()
@@ -1184,6 +1188,7 @@ impl Editor {
         }
         self.watch();
         self.handle_workers();
+        self.updates.poll(ctx);
         if self.prefs.automatic_updates && self.updates.due() {
             self.updates.start(&self.workers);
         }
@@ -1274,8 +1279,7 @@ impl eframe::App for Editor {
             }
         }
         self.remember_position(ctx.input(|i| i.viewport().close_requested()));
-        if ctx.input(|i| i.viewport().close_requested())
-            && (self.dirty || self.render.as_ref().is_some_and(Job::running) || self.importing)
+        if ctx.input(|i| i.viewport().close_requested()) && (self.dirty || self.work_in_progress())
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.show_dialog(if self.dirty {

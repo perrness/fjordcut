@@ -52,7 +52,7 @@ impl Editor {
             ],
         );
         drag_window(ui, inside(r, 0., 0., r.width(), 64.));
-        self.updates.badge(ui, r.right() - 24., 19.);
+        self.update_badge(ui, r.right() - 24., 19.);
         let x = (r.width() * 0.079).round();
         let y = r.height() * (if self.recent.is_empty() { 0.35 } else { 0.24 });
         let size = (r.width() * 0.065).clamp(72., 100.);
@@ -418,7 +418,7 @@ impl Editor {
             self.perform(Self::show_versions);
         }
         let export_end = r.right() - 15.;
-        let end = export_end - self.updates.badge(ui, export_end - 142., 12.);
+        let end = export_end - self.update_badge(ui, export_end - 142., 12.);
         let show_saved = r.width() > 1220.;
         let title_right = end - if show_saved { 428. } else { 348. };
         let width = (r.width() - 795.).clamp(180., 365.).min(title_right - 379.);
@@ -1002,6 +1002,8 @@ impl Editor {
 
     pub(super) fn modal(&mut self, ctx: &Context) {
         let dialog = self.dialog.unwrap();
+        let can_close = dialog != Dialog::Conflict
+            && self.updates.install != super::updates::Install::Installing;
         let title = match dialog {
             Dialog::Export => tr("Eksporter film", "Export movie"),
             Dialog::Subtitles => tr("Lag undertekster", "Generate subtitles"),
@@ -1047,7 +1049,7 @@ impl Editor {
                     display(23.),
                     MAIN,
                 );
-                if dialog != Dialog::Conflict
+                if can_close
                     && tool(
                         ui,
                         at(heading.right() - 28., heading.top() + 2., 28., 28.),
@@ -1075,7 +1077,7 @@ impl Editor {
                     Dialog::Close => self.close_modal(ui),
                 }
             });
-        if modal.should_close() && dialog != Dialog::Conflict && self.dialog == Some(dialog) {
+        if modal.should_close() && can_close && self.dialog == Some(dialog) {
             self.dialog = None;
         }
     }

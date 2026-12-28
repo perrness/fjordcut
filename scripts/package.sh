@@ -10,6 +10,17 @@ verify_bundle() {
     test -s "$1/Contents/_CodeSignature/CodeResources"
 }
 verify_bundle "$app"
+sparkle="$(scripts/setup-sparkle.sh)"
+account=no.fjordcut.editor
+plist="$app/Contents/Info.plist"
+public_key="$(plutil -extract SUPublicEDKey raw -o - "$plist")"
+if ! key="$("$sparkle/bin/generate_keys" --account "$account" -p)" || [[ "$key" != "$public_key" ]]; then
+    echo "Packaging requires the Fjordcut update key matching this app in the publisher's login Keychain." >&2
+    exit 1
+fi
+cmp assets/Info.plist "$plist"
+diff -qr "$sparkle/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+cmp "$sparkle/LICENSE" "$app/Contents/Resources/Licenses/Sparkle.txt"
 codecs="${FJORDCUT_CODEC_DIR:-$PWD/target/distribute}"
 version="$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")"
 release="Fjordcut-$version"
@@ -62,9 +73,38 @@ verify_bundle "$tmp/check/Fjordcut.app"
 diff -qr "$app" check/Fjordcut.app
 test "$(check/Fjordcut.app/Contents/MacOS/fjordcut --version)" = "Fjordcut $version"
 check/Fjordcut.app/Contents/MacOS/ffmpeg -L 2>&1 | cmp - "$codecs/licenses/FFmpeg.txt"
-shasum -a 256 "$release-macOS-arm64.zip" "$src.tar" > SHA256SUMS.txt
+# Generate a single signed item. Keep the source tar out of Sparkle's archive scan.
+mkdir updates
+archive="$release-macOS-arm64.zip"
+mv "$archive" updates/
+prefix="https://github.com/perrness/fjordcut/releases/download/v$version/"
+"$sparkle/bin/generate_appcast" --account "$account" --maximum-deltas 0 \
+    --download-url-prefix "$prefix" "$tmp/updates"
+mv "updates/$archive" updates/appcast.xml .
+"$sparkle/bin/sign_update" --account "$account" --verify appcast.xml
+signature="$(python3 - "$plist" "$archive" "$prefix" <<'PY'
+import os, plistlib, sys, xml.etree.ElementTree as ET
+
+plist, archive, prefix = sys.argv[1:]
+with open(plist, 'rb') as f:
+    app = plistlib.load(f)
+ns = '{http://www.andymatuschak.org/xml-namespaces/sparkle}'
+channel = ET.parse('appcast.xml').find('channel')
+item, = channel.findall('item')
+enclosure, = item.findall('enclosure')
+if (channel.findtext(ns+'bundleIdentifier') != app['CFBundleIdentifier']
+        or item.findtext(ns+'version') != app['CFBundleVersion']
+        or item.findtext(ns+'shortVersionString') != app['CFBundleShortVersionString']
+        or enclosure.get('url') != prefix + archive
+        or int(enclosure.get('length')) != os.path.getsize(archive)):
+    sys.exit('Appcast does not match the packaged app')
+print(enclosure.attrib[ns+'edSignature'])
+PY
+)"
+"$sparkle/bin/sign_update" --account "$account" --verify "$archive" "$signature"
+shasum -a 256 "$archive" "$src.tar" appcast.xml > SHA256SUMS.txt
 mkdir -p "$out"
-mv "$release-macOS-arm64.zip" "$src.tar" SHA256SUMS.txt "$out/"
+mv "$archive" "$src.tar" appcast.xml SHA256SUMS.txt "$out/"
 cd "$out"
 shasum -a 256 --check SHA256SUMS.txt
 echo "$out"

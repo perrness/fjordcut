@@ -262,7 +262,17 @@ pub enum Btn {
 }
 
 pub fn action(ui: &Ui, r: Rect, symbol: &str, label: &str, style: Btn) -> Response {
-    let name = (label, symbol);
+    action_with_id(ui, (label, symbol), r, symbol, label, style)
+}
+
+pub fn action_with_id(
+    ui: &Ui,
+    name: impl Hash,
+    r: Rect,
+    symbol: &str,
+    label: &str,
+    style: Btn,
+) -> Response {
     let res = if style == Btn::Disabled {
         ui.interact(r, ui.id().with(name), Sense::hover())
     } else {

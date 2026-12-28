@@ -18,7 +18,11 @@ Press ⌘E to make a movie. Try 1080p H.264 in an MP4 file for sharing. F1 opens
 
 ### Update Fjordcut
 
-When a new version is ready, click Update available at the top right. Your browser downloads the app from GitHub. Unzip it if needed, quit Fjordcut and replace the app in Applications. Your projects are stored separately.
+Click Update available at the top right. Fjordcut downloads the update and checks its signature. You can cancel the download or close the dialog and keep editing. Click the progress indicator at the top to reopen the dialog.
+
+When you see Ready to restart, choose Install and restart. Fjordcut saves your project and reopens it after restarting. Wait for any import or export to finish first. You can also keep working and let the update install when you quit. macOS may ask for permission to replace the app.
+
+From version 0.1.4 or earlier, install the new app manually once. Quit Fjordcut, unzip the download from GitHub and replace the app in Applications. Your projects are stored separately.
 
 Fjordcut checks GitHub for updates at startup and every 12 hours while the app is open. If a check fails, the app tries again after one hour. It sends no project data.
 

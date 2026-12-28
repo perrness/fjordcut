@@ -25,9 +25,21 @@ scripts/build-app.sh invokes scripts/build-speech.sh. For a Cargo build run the 
 
 The editor and MCP share the same transcription job. AVFoundation and FFmpeg mix audible tracks in bounded windows to a private temporary 16 kHz mono WAV. Whisper writes a temporary JSON draft. These files are removed with each window. Only applying the draft stores text in the project. Each caption is a timed text layer, rendered on demand and editable with the usual controls.
 
+### In-app updates
+
+The app build fetches [Sparkle 2.11.1](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.1) through scripts/setup-sparkle.sh. The script pins the archive by SHA-256 and verifies the framework. Ordinary Cargo builds omit the framework. Only a packaged desktop app can replace itself.
+
+The desktop checks the latest stable GitHub release for both the matching Apple Silicon ZIP and appcast.xml. Clicking the badge starts Sparkle with a custom user interface. The app requires a signed feed, a matching version and download URL, and a valid archive signature before extraction. The public key ships in assets/Info.plist. Installing updates needs no signing account.
+
+Run `scripts/test-updates.sh` in a logged-in Mac session to exercise the native updater. The test uses disposable app bundles, a loopback server and a temporary signing key. It checks signature failures, a mismatched download, cancellation, saving before restart, actual replacement, relaunch and installation on quit.
+
 ## Packaging
 
-After local verification, run scripts/package.sh. It verifies the complete application with codesign before packing and after extraction, including nested code and sealed resources. It checks the eight upstream source archives, compares FFmpeg with the build, assembles the corresponding source, compares the unpacked tree and runs both executables. It keeps the checksums in dist/release for the maintainer and never publishes anything. Publish the app ZIP and corresponding source tar together. Only the ZIP is needed to install Fjordcut.
+For each release, bump the package version, CFBundleShortVersionString and the integer CFBundleVersion. Sparkle compares build numbers. Keep the update signing key in the publisher's login Keychain under the Sparkle account `no.fjordcut.editor`. Retain access to this key for future releases. Replacing it would break updates for installed copies. The Sparkle key is independent of Apple Developer ID and notarization.
+
+After local verification, run scripts/package.sh on the publishing Mac. The script checks the public key against the Keychain, verifies the complete app before packing and after extraction, assembles the corresponding codec source and compares the unpacked tree. It then signs and verifies the ZIP and appcast. It keeps SHA256SUMS.txt in dist/release for the maintainer and never publishes anything.
+
+Upload the Mac ZIP, matching codec source tar and signed appcast.xml from dist/release to the same draft release tagged `v<version>`. Keep all three filenames and the bytes of the signed files unchanged. Mark it as the latest stable release only when all three assets are available. The app reads the feed from `https://github.com/perrness/fjordcut/releases/latest/download/appcast.xml`. Only the ZIP is needed for a manual installation.
 
 Before publishing, extract a fresh copy and run the checks below on it. A missing or invalid resource seal blocks a release. Gatekeeper policy is a separate check. Expect macOS to flag the lack of notarization on an ad hoc build. Test the downloaded ZIP on a separate Mac when possible. Do not remove the download quarantine or change global security settings.
 

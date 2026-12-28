@@ -13,7 +13,8 @@ scripts/build-speech.sh
 speech="$target/fjord-speech"
 export MACOSX_DEPLOYMENT_TARGET=13.0
 export RUSTFLAGS="${RUSTFLAGS:---remap-path-prefix=$HOME=/build}"
-cargo build --locked --release
+sparkle="$(scripts/setup-sparkle.sh)"
+FJORDCUT_SPARKLE_DIR="$sparkle" cargo build --locked --release
 mkdir -p dist
 dest="$PWD/dist/Fjordcut.app"
 tmp="$(mktemp -d "$PWD/dist/.build.XXXXXXXX")"
@@ -22,6 +23,9 @@ trap 'if [[ -d "$tmp/old" && ! -e "$dest" ]]; then mv "$tmp/old" "$dest"; fi; rm
 mac="$app/Contents/MacOS"
 res="$app/Contents/Resources"
 mkdir -p "$mac" "$res/Example" "$res/Licenses" "$res/Speech"
+mkdir -p "$app/Contents/Frameworks"
+ditto "$sparkle/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+install -m 644 "$sparkle/LICENSE" "$res/Licenses/Sparkle.txt"
 install -m 755 "$target/release/fjordcut" "$mac/fjordcut"
 install -m 755 "$codecs/ffmpeg" "$mac/ffmpeg"
 install -m 755 "$speech/whisper-cli" "$mac/whisper-cli"
@@ -29,7 +33,11 @@ install -m 644 "$speech/ggml-large-v3-turbo-q5_0.bin" "$speech/ggml-silero-v6.2.
 install -m 644 "$speech/"{Whisper,Silero,whisper.cpp}-LICENSE.txt "$res/Licenses/"
 for name in ffmpeg fjordcut whisper-cli; do
     lipo "$mac/$name" -verify_arch arm64
-    otool -L "$mac/$name" | awk 'NR > 1 && $1 !~ "^/(usr/lib|System/Library)/" {print; exit 1}'
+    otool -L "$mac/$name" | awk -v app="$name" '
+        NR == 1 || $1 ~ "^/(usr/lib|System/Library)/" { next }
+        app == "fjordcut" && $1 == "@rpath/Sparkle.framework/Versions/B/Sparkle" { sparkle=1; next }
+        { print; exit 1 }
+        END { if (app == "fjordcut" && !sparkle) exit 1 }'
 done
 "$mac/ffmpeg" -L > "$res/FFmpeg.txt" 2>&1
 cmp "$res/FFmpeg.txt" "$codecs/licenses/FFmpeg.txt"

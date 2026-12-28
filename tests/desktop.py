@@ -85,14 +85,19 @@ def check_updates(exe, root, folder, client, env):
     state = folder/"updates"
     state.mkdir()
     (state/"release.json").write_text(json.dumps(dict(tag_name="v9.8.7", draft=False, prerelease=False,
-        assets=[dict(name="Fjordcut-9.8.7-macOS-arm64.zip", state="uploaded", size=42)])))
+        assets=[dict(name="Fjordcut-9.8.7-macOS-arm64.zip", state="uploaded", size=42),
+                dict(name="appcast.xml", state="uploaded", size=1000)])))
     config = dict(env, FJORDCUT_SMOKE_MODE="updates", FJORDCUT_SMOKE_DIR=str(state), FJORDCUT_STATE_DIR=str(state))
     for english, args in [(True, [exe]), (False, [exe, project])]:
         (state/"preferences.json").write_text(json.dumps(dict(english=english)))
         subprocess.run(args, env=config, check=True, timeout=40)
         assert json.loads((state/"preferences.json").read_text())["automatic_updates"] is False
+    version = subprocess.check_output([exe, "--version"], text=True).split()[1]
+    restart = state/"update-restart.json"
+    restart.write_text(json.dumps([version, str(project.resolve())]))
     subprocess.run([exe], env=dict(config, FJORDCUT_SMOKE_MODE="updates-manual"), check=True, timeout=40)
-    print("Pass: Mac ZIP link at minimum width, saved opt-out and manual check after relaunch.", flush=True)
+    assert not restart.exists()
+    print("Pass: progress click, project reopened once, saved opt-out and manual check.", flush=True)
 
 
 def check_menus(exe, root, folder, client, env):
