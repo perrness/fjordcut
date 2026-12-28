@@ -1,5 +1,7 @@
 """Offline checks for the manual release workflow. No GitHub writes or real keys."""
+from contextlib import chdir, redirect_stdout
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -142,6 +144,33 @@ class PlanTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, "Windows"):
                         release.plan("0.3.0")
+
+    def test_dry_run_can_rehearse_mac_without_hiding_a_partial_windows_port(self):
+        self.latest["assets"].append(asset("Fjordcut-0.1.5-Windows-x64.json", b"signed"))
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            output = Path("output")
+            summary = Path("summary")
+            env = dict(GITHUB_REPOSITORY="perrness/fjordcut", GITHUB_EVENT_NAME="workflow_dispatch",
+                       GITHUB_REF="refs/heads/main", GITHUB_SHA="a" * 40,
+                       GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
+            for partial in (False, True):
+                if partial:
+                    Path("scripts").mkdir()
+                    Path("scripts/build-windows.sh").touch()
+                with self.subTest(partial=partial), mock.patch.dict(os.environ, env), \
+                        mock.patch.object(sys, "argv", ["release.py", "plan", "0.2.0", "--dry-run"]), \
+                        mock.patch("subprocess.check_output", side_effect=["a" * 40, feed()]), \
+                        mock.patch.object(release, "api", side_effect=[[], self.latest, [[self.latest]],
+                                                                     dict(status="ahead")]), \
+                        redirect_stdout(io.StringIO()) as log:
+                    if partial:
+                        with self.assertRaisesRegex(ValueError, "Windows"):
+                            release.main()
+                    else:
+                        release.main()
+                        self.assertIn("windows=false", output.read_text())
+                        self.assertIn("Publishing is blocked", summary.read_text())
+                        self.assertIn("::warning::", log.getvalue())
 
     def test_an_old_dispatch_cannot_replace_newer_code(self):
         env = dict(GITHUB_REPOSITORY="perrness/fjordcut", GITHUB_EVENT_NAME="workflow_dispatch",

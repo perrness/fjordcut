@@ -139,7 +139,7 @@ def api(path, *options):
     return json.loads(subprocess.check_output(["gh", "api", f"repos/{REPO}/{path}", *options]))
 
 
-def plan(v, draft_id=None):
+def plan(v, draft_id=None, *, dry_run=False):
     version(v)
     sha = os.environ["GITHUB_SHA"]
     require(os.environ["GITHUB_REPOSITORY"] == REPO and os.environ["GITHUB_REF"] == "refs/heads/main"
@@ -161,15 +161,19 @@ def plan(v, draft_id=None):
     comparison = api(f"compare/{latest['tag_name']}...{sha}?per_page=1")
     require(comparison["status"] in ("ahead", "identical"),
             "The selected commit does not include the latest release. Start a fresh run from main")
-    # Until the Windows port lands on main, a Mac-only release is possible.
-    # Never silently drop Windows after the signed updater has shipped.
+    # A build-only rehearsal can run on Mac sources while the port is on its own branch.
+    # A partial port always fails. Publishing never opts into this exception.
     windows_files = [Path(p) for p in ("scripts/build-windows.sh", "scripts/package-windows.py",
                                        "src/ui/windows_updates.rs", "src/ui/windows_package.rs")]
-    windows = any(p.exists() for p in windows_files) or any(
-        a["name"].endswith("-Windows-x64.json") for r in releases if not r["draft"] and not r["prerelease"]
-        for a in r["assets"])
-    require(not windows or all(p.is_file() for p in windows_files),
-            "Merge the Windows builder and signed updater into main before releasing both platforms")
+    windows = any(p.exists() for p in windows_files)
+    if windows:
+        require(all(p.is_file() for p in windows_files), "Incomplete Windows builder or signed updater on main")
+    elif any(a["name"].endswith("-Windows-x64.json") for r in releases
+             if not r["draft"] and not r["prerelease"] for a in r["assets"]):
+        reason = "Publishing is blocked until the Windows builder and signed updater are merged into main."
+        require(dry_run, reason)
+        print(f"::warning::Mac-only dry run. {reason}")
+        report(f"**Mac-only dry run.** {reason}")
     return build, windows
 
 
@@ -223,11 +227,13 @@ def main():
     for name in ("plan", "stamp", "publish"):
         command = commands.add_parser(name)
         command.add_argument("version")
-        if name != "plan":
+        if name == "plan":
+            command.add_argument("--dry-run", action="store_true")
+        else:
             command.add_argument("build", type=int)
     args = parser.parse_args()
     if args.command == "plan":
-        build, windows = plan(args.version)
+        build, windows = plan(args.version, dry_run=args.dry_run)
         result = f"version={args.version}\nbuild={build}\nwindows={str(windows).lower()}"
         platforms = "macOS arm64 and Windows x64" if windows else "macOS arm64 only"
         report(f"Building Fjordcut {args.version} from {os.environ['GITHUB_SHA']} for {platforms} "

@@ -41,7 +41,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release.py plan "$VERSION"
+        run: python3 scripts/release.py plan "$VERSION" ${{ inputs.dry_run && '--dry-run' || '' }}
       - name: Prepare the release checkout
         env:
           VERSION: ${{ steps.plan.outputs.version }}

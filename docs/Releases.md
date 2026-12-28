@@ -40,7 +40,9 @@ The protected signer takes the key from the environment and pipes it into the pi
 
 The runner reads the last published Mac appcast, increments the integer Sparkle build and stamps the chosen version into Cargo.toml, Cargo.lock, Info.plist and packaged notices. The release tag points to the original `main` commit. To reproduce the version metadata in a disposable checkout of that tag, run `python3 scripts/release.py stamp 0.2.0 8` with the actual version and the value of `sparkle:version` in that release's appcast. Then follow [the local build instructions](Development.md).
 
-The Windows port must be merged into `main` for a combined build. The workflow never assembles a release from separate branches. While only the Mac sources are present, the workflow can build macOS alone. A partial Windows port or a previously published signed Windows update makes Windows mandatory. The Windows builder cross-compiles with LLVM-MinGW, checks its binaries and runs the Windows updater tests with Wine. A Windows runner then opens the packaged example through the CLI and tests export.
+The Windows port must be merged into `main` for a combined build. The workflow never assembles a release from separate branches. **Test the build only** can rehearse macOS alone while the Windows sources are absent. After a signed Windows release has shipped, such a run warns that publishing is blocked. A partial Windows port stops both test and production runs.
+
+Once both platforms are on `main`, both run modes build them together. The Windows builder cross-compiles with LLVM-MinGW, checks its binaries and runs the Windows updater tests with Wine. A Windows runner then opens the packaged example through the CLI and tests export.
 
 | Platform | Assets for version `X.Y.Z` |
 | --- | --- |
