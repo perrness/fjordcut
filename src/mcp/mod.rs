@@ -50,7 +50,7 @@ pub struct Server {
 
 impl Server {
     pub fn new(dir: &Path) -> Result<Self> {
-        let root = dir.canonicalize().context(tr(
+        let root = crate::files::canonical(dir).context(tr(
             "Velg en eksisterende mappe med --root",
             "Use --root to choose an existing directory",
         ))?;
@@ -81,15 +81,46 @@ impl Server {
                     .all(|c| matches!(c, Component::Normal(_) | Component::CurDir)),
             "Use a relative path under the configured folder"
         );
+        // Win32 resolves device names and alternate streams independently
+        // of the parent folder. Never let a relative MCP path name either.
+        #[cfg(windows)]
+        for part in raw.components() {
+            if let Component::Normal(name) = part {
+                let value = name.to_string_lossy();
+                let stem = value
+                    .split('.')
+                    .next()
+                    .unwrap()
+                    .trim_end()
+                    .to_ascii_uppercase();
+                ensure!(
+                    !value.contains(':')
+                        && !value.ends_with([' ', '.'])
+                        && !matches!(
+                            stem.as_str(),
+                            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+                        )
+                        && !["COM", "LPT"].iter().any(|prefix| stem
+                            .strip_prefix(prefix)
+                            .is_some_and(
+                                |tail| tail.chars().count() == 1 && "0123456789¹²³".contains(tail)
+                            )),
+                    "Use a regular file name"
+                );
+            }
+        }
         let file = self.root.join(raw);
-        ensure!(!file.is_symlink(), "Symbolic links are not supported");
+        ensure!(
+            !file
+                .symlink_metadata()
+                .is_ok_and(|m| crate::files::is_link(&m)),
+            "Symbolic links are not supported"
+        );
         let normalized = if create {
-            file.parent()
-                .context("Missing folder")?
-                .canonicalize()?
+            crate::files::canonical(file.parent().context("Missing folder")?)?
                 .join(file.file_name().context("Missing name")?)
         } else {
-            file.canonicalize()?
+            crate::files::canonical(&file)?
         };
         ensure!(
             normalized.starts_with(&self.root),

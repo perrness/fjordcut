@@ -1,15 +1,16 @@
 //! Native menu commands enter egui as normal keystrokes or clipboard events.
 //! Text fields retain their own select, paste and undo behavior.
 use super::{Dialog, Editor, edit::Action};
-use crate::{language::tr, media::answer};
+use crate::language::tr;
+#[cfg(not(windows))]
+use crate::media::answer;
 use eframe::egui::{self, Context, Event, Key, Modifiers, RawInput};
 use serde_json::json;
-use std::{
-    cell::RefCell,
-    collections::VecDeque,
-    ffi::{CStr, CString, c_char},
-};
+#[cfg(not(windows))]
+use std::ffi::{CStr, CString, c_char};
+use std::{cell::RefCell, collections::VecDeque};
 
+#[cfg(not(windows))]
 unsafe extern "C" {
     fn fc_menus(descriptors: *const c_char, enabled: u64);
     fn fc_paste_text() -> *mut c_char;
@@ -17,12 +18,14 @@ unsafe extern "C" {
 
 #[derive(Default)]
 struct Inbox {
+    #[cfg(not(windows))]
     ctx: Option<Context>,
     events: VecDeque<String>,
 }
 thread_local! { static INBOX:RefCell<Inbox>=RefCell::default(); }
 
 // AppKit calls only with a literal command from the installed menu model.
+#[cfg(not(windows))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn fc_menu_command(verb: *const c_char) {
     let cmd = unsafe { CStr::from_ptr(verb) }
@@ -49,12 +52,12 @@ const CLIPBOARD: u64 = 128;
 const GRADE: u64 = 256;
 const ALL: u64 = 512;
 
-fn descriptors() -> CString {
+fn descriptors() -> serde_json::Value {
     let file = tr("Arkiv", "File");
     let edit = tr("Rediger", "Edit");
     let timeline = tr("Tidslinje", "Timeline");
     let view = tr("Vis", "View");
-    let data = json!([
+    json!([
         [
             file,
             [
@@ -278,15 +281,14 @@ fn descriptors() -> CString {
                 ]
             ]
         ]
-    ]);
-    CString::new(data.to_string()).expect("only static menu strings")
+    ])
 }
 
 impl Editor {
-    pub(super) fn update_menus(&mut self, ctx: &Context) {
+    fn menu_flags(&self, ctx: &Context) -> u64 {
         let typing = ctx.wants_keyboard_input();
         let mut flags = if typing { TEXT } else { 0 };
-        let idle = !typing && !egui::Popup::is_any_open(ctx);
+        let idle = !typing && (cfg!(windows) || !egui::Popup::is_any_open(ctx));
         if idle && self.dialog.is_none() {
             if !self.importing {
                 flags |= IDLE;
@@ -315,6 +317,75 @@ impl Editor {
         } else if idle && let Some(round) = self.review_round() {
             flags |= if round.undone { REDO } else { UNDO };
         }
+        flags
+    }
+
+    #[cfg(windows)]
+    pub(super) fn windows_menu(&self, ui: &mut egui::Ui) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let flags = self.menu_flags(ui.ctx());
+        egui::Area::new("windows-menu".into())
+            .movable(false)
+            .fixed_pos(egui::pos2(10., 14.))
+            .show(ui.ctx(), |ui| {
+                ui.spacing_mut().button_padding = egui::vec2(6., 6.);
+                ui.menu_button(
+                    format!("{} {}", egui_phosphor::regular::LIST, tr("Meny", "Menu")),
+                    |ui| {
+                        ui.set_min_width(180.);
+                        let send = |verb: &str| {
+                            INBOX.with(|inbox| inbox.borrow_mut().events.push_back(verb.into()));
+                            self.ctx.request_repaint();
+                        };
+                        for group in descriptors().as_array().unwrap() {
+                            ui.menu_button(group[0].as_str().unwrap(), |ui| {
+                                for item in group[1].as_array().unwrap() {
+                                    if item.as_array().unwrap().is_empty() {
+                                        ui.separator();
+                                        continue;
+                                    }
+                                    let mask = item[3].as_u64().unwrap();
+                                    let mut button = egui::Button::new(item[0].as_str().unwrap());
+                                    let key = item[2].as_str().unwrap();
+                                    if !key.is_empty() {
+                                        let extra = match item[4].as_u64() {
+                                            Some(1) => "Shift+",
+                                            Some(2) => "Alt+",
+                                            _ => "",
+                                        };
+                                        button = button.shortcut_text(format!(
+                                            "Ctrl+{extra}{}",
+                                            key.to_uppercase()
+                                        ));
+                                    }
+                                    if ui
+                                        .add_enabled(mask == 0 || flags & mask != 0, button)
+                                        .clicked()
+                                    {
+                                        send(item[1].as_str().unwrap());
+                                        egui::Popup::close_all(ui.ctx());
+                                    }
+                                }
+                            });
+                        }
+                        ui.separator();
+                        if ui
+                            .button(tr("Se etter oppdateringer…", "Check for Updates…"))
+                            .clicked()
+                        {
+                            send("updates");
+                            ui.close();
+                        }
+                    },
+                );
+            });
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn update_menus(&mut self, ctx: &Context) {
+        let flags = self.menu_flags(ctx);
         let state = (self.prefs.english, flags);
         if self.menu_state == Some(state) {
             return;
@@ -322,7 +393,7 @@ impl Editor {
         let new = self
             .menu_state
             .is_none_or(|old| old.0 != state.0)
-            .then(descriptors);
+            .then(|| CString::new(descriptors().to_string()).expect("only static menu strings"));
         if self.menu_state.is_none() {
             INBOX.with(|q| q.borrow_mut().ctx = Some(ctx.clone()));
         }
@@ -342,7 +413,8 @@ impl Editor {
             self.ctx.request_repaint();
         }
         let cmd = Modifiers {
-            mac_cmd: true,
+            mac_cmd: !cfg!(windows),
+            ctrl: cfg!(windows),
             command: true,
             ..Modifiers::default()
         };
@@ -360,6 +432,7 @@ impl Editor {
             }
         };
         match verb.as_str() {
+            "close" => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "new" => key(Key::N, cmd),
             "open" => key(Key::O, cmd),
             "import" => key(Key::I, cmd),
@@ -377,7 +450,7 @@ impl Editor {
                 } else {
                     cmd
                 };
-                #[cfg(feature = "ui-test")]
+                #[cfg(all(feature = "ui-test", not(windows)))]
                 if self.test.folder.is_some() {
                     let value = if matches!(self.dialog, Some(Dialog::Versions | Dialog::Project)) {
                         "Vestavind".to_owned()
@@ -387,7 +460,13 @@ impl Editor {
                     input.events.push(Event::Paste(value));
                     return;
                 }
+                #[cfg(windows)]
+                if let Ok(s) = clipboard_win::get_clipboard_string() {
+                    input.events.push(Event::Paste(s.replace("\r\n", "\n")));
+                }
+                #[cfg(not(windows))]
                 let data = unsafe { fc_paste_text() };
+                #[cfg(not(windows))]
                 if !data.is_null()
                     && let Ok(s) = unsafe { answer::<String>(data) }
                     && !s.is_empty()

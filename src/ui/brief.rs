@@ -134,7 +134,7 @@ impl Editor {
                 "Lim inn i Claude Code eller Codex med Fjordcut MCP. Agenten kan da behandle åpne og nye kommentarer mens du ser filmen.",
                 "Paste into Claude Code or Codex with Fjordcut MCP. Your agent can then handle open and new comments as you watch."
             ));
-        #[cfg(feature = "ui-test")]
+        #[cfg(all(feature = "ui-test", not(windows)))]
         self.test.remember_listen_button(res.rect);
         if enabled && res.clicked() {
             self.perform(Self::copy_listen_prompt);

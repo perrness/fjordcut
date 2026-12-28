@@ -23,6 +23,9 @@ const MEDIA: [&str; 7] = [
 
 fn resources() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
+    #[cfg(windows)]
+    let base = exe.parent()?;
+    #[cfg(not(windows))]
     let base = exe.parent()?.parent()?;
     [base.join("Resources/Example"), base.join("fjord-example")]
         .into_iter()
@@ -70,7 +73,7 @@ pub fn create(parent: &Path) -> Result<PathBuf> {
     let folder = tempfile::Builder::new()
         .prefix("Vestlandet-")
         .rand_bytes(6)
-        .tempdir_in(parent.canonicalize()?)?;
+        .tempdir_in(crate::files::canonical(parent)?)?;
     let mut p = Project::new("Vestlandet");
     p.fps_milli = 25000;
     let mut sources = Vec::new();

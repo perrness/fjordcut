@@ -13,7 +13,6 @@ use std::{
     env, fs,
     io::{BufRead, BufReader},
     ops::Range,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Command, Stdio},
     sync::atomic::Ordering,
@@ -46,6 +45,7 @@ pub(super) fn language(code: &str) -> Result<String> {
     Ok(code.to_owned())
 }
 
+#[cfg(not(windows))]
 unsafe extern "C" {
     fn fc_has_metal() -> bool;
 }
@@ -67,11 +67,50 @@ pub(super) struct Engine {
     detector: PathBuf,
 }
 
+#[cfg(windows)]
+fn recognizer() -> Result<PathBuf> {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2")
+        && std::is_x86_feature_detected!("fma")
+        && std::is_x86_feature_detected!("f16c")
+        && std::is_x86_feature_detected!("sse4.2")
+        && let Ok(fast) = crate::formats::helper("whisper-avx2.exe")
+    {
+        return Ok(fast);
+    }
+    crate::formats::helper("whisper-cli.exe")
+}
+
+// The MinGW build of whisper-cli gets narrow argv. Paths outside the
+// current Windows code page would otherwise arrive with '?' in them.
+// Each job runs one directory below these aliases, so even a Unicode
+// user profile only needs ASCII arguments. Link once per transcription.
+// A different volume or a read-only installation needs a private copy.
+#[cfg(windows)]
+fn model_argument(source: &std::path::Path, workspace: &std::path::Path) -> Result<PathBuf> {
+    if source.as_os_str().as_encoded_bytes().is_ascii() {
+        return Ok(source.to_owned());
+    }
+    let name = source.file_name().context("Missing model filename")?;
+    let path = workspace.join(name);
+    if source.metadata()?.permissions().readonly() || fs::hard_link(source, &path).is_err() {
+        std::io::copy(
+            &mut fs::File::open(source)?,
+            &mut fs::File::create_new(path)?,
+        )?;
+    }
+    Ok(std::path::Path::new("..").join(name))
+}
+
 impl Engine {
     pub fn locate() -> Result<Self> {
         let exe = env::current_exe()?;
         let folder = exe.parent().context("Missing executable directory")?;
+        #[cfg(windows)]
+        let (program, resources) = (recognizer()?, folder.join("Resources/Speech"));
+        #[cfg(not(windows))]
         let parent = folder.parent().context("Missing application directory")?;
+        #[cfg(not(windows))]
         let (program, resources) = if matches!(
             folder.file_name().and_then(|s| s.to_str()),
             Some("debug" | "release")
@@ -109,8 +148,20 @@ impl Engine {
         let _activity = Activity::analysis();
         let mut transcript = super::Transcript::default();
         let total = range.end - range.start;
+        #[cfg(windows)]
+        let gpu = false;
+        #[cfg(not(windows))]
         let gpu = unsafe { fc_has_metal() };
         let mix = SpeechMix::new(p, range.clone(), progress)?;
+        #[cfg(windows)]
+        let workspace = tempfile::tempdir()?;
+        #[cfg(windows)]
+        let (model, detector) = (
+            model_argument(&self.model, workspace.path())?,
+            model_argument(&self.detector, workspace.path())?,
+        );
+        #[cfg(not(windows))]
+        let (model, detector) = (&self.model, &self.detector);
         for group in &mix.groups {
             let mut start = group.start;
             while start < group.end {
@@ -121,12 +172,23 @@ impl Engine {
                 } else {
                     start + WINDOW
                 };
-                let temp = tempfile::Builder::new()
-                    .permissions(fs::Permissions::from_mode(0o700))
-                    .tempdir()?;
+                let mut builder = tempfile::Builder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    builder.permissions(fs::Permissions::from_mode(0o700));
+                }
+                builder.prefix("fjordcut-");
+                #[cfg(windows)]
+                let temp = builder.tempdir_in(workspace.path())?;
+                #[cfg(not(windows))]
+                let temp = builder.tempdir()?;
                 let wav = temp.path().join("audio.wav");
                 mix.write(start..end, &wav, progress)?;
                 progress.check()?;
+                #[cfg(windows)]
+                let mut cmd = crate::files::background(&self.program);
+                #[cfg(not(windows))]
                 let mut cmd = Command::new(&self.program);
                 cmd.current_dir(temp.path())
                     .args([
@@ -137,10 +199,10 @@ impl Engine {
                         "speech",
                     ])
                     .arg("--model")
-                    .arg(&self.model)
+                    .arg(model.as_os_str())
                     .arg("--vad")
                     .arg("--vad-model")
-                    .arg(&self.detector)
+                    .arg(detector.as_os_str())
                     .args([
                         "--vad-speech-pad-ms",
                         "160",
@@ -216,4 +278,27 @@ fn recognize(mut cmd: Command, progress: &Progress, report: impl Fn(Ms) + Send) 
         )
     );
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizer_can_read_models_through_ascii_arguments() -> Result<()> {
+        let install = tempfile::Builder::new().prefix("Ærlig 日本 ").tempdir()?;
+        let source = install.path().join("model.bin");
+        fs::write(&source, b"model")?;
+        {
+            let session = tempfile::Builder::new().prefix("用户 ").tempdir()?;
+            let work = tempfile::tempdir_in(session.path())?;
+            let alias = model_argument(&source, session.path())?;
+            assert!(alias.as_os_str().as_encoded_bytes().is_ascii());
+            assert_eq!(fs::read(work.path().join(alias))?, b"model");
+            let plain = std::path::Path::new(r"C:\Apps\Fjordcut\model.bin");
+            assert_eq!(model_argument(plain, session.path())?, plain);
+        }
+        assert_eq!(fs::read(source)?, b"model");
+        Ok(())
+    }
 }

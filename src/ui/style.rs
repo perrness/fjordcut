@@ -28,32 +28,59 @@ pub fn theme(ctx: &Context) {
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
     let mut fonts = FontDefinitions::default();
     let family = FontFamily::Proportional;
-    for (name, path, index, family) in [
-        ("body", "HelveticaNeue.ttc", 0, family.clone()),
-        (
-            "bold",
-            "HelveticaNeue.ttc",
-            1,
-            FontFamily::Name("bold".into()),
-        ),
-        (
-            "display",
-            "Avenir Next.ttc",
-            2,
-            FontFamily::Name("display".into()),
-        ),
-        ("time", "SFNSMono.ttf", 0, FontFamily::Monospace),
-    ] {
+    #[cfg(windows)]
+    let (dir, faces, symbols, unicode) = (
+        std::path::PathBuf::from(
+            std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()),
+        )
+        .join("Fonts"),
+        [
+            ("body", "segoeui.ttf", 0, family.clone()),
+            ("bold", "segoeuib.ttf", 0, FontFamily::Name("bold".into())),
+            (
+                "display",
+                "seguisb.ttf",
+                0,
+                FontFamily::Name("display".into()),
+            ),
+            ("time", "consola.ttf", 0, FontFamily::Monospace),
+        ],
+        "seguisym.ttf",
+        ["msyh.ttc", "msgothic.ttc"],
+    );
+    #[cfg(not(windows))]
+    let (dir, faces, symbols, unicode) = (
+        std::path::PathBuf::from("/System/Library/Fonts"),
+        [
+            ("body", "HelveticaNeue.ttc", 0, family.clone()),
+            (
+                "bold",
+                "HelveticaNeue.ttc",
+                1,
+                FontFamily::Name("bold".into()),
+            ),
+            (
+                "display",
+                "Avenir Next.ttc",
+                2,
+                FontFamily::Name("display".into()),
+            ),
+            ("time", "SFNSMono.ttf", 0, FontFamily::Monospace),
+        ],
+        "Apple Symbols.ttf",
+        ["Supplemental/Arial Unicode.ttf", "STHeiti Light.ttc"],
+    );
+    for (name, path, index, family) in faces {
         let fallback = fonts.families[&FontFamily::Proportional].clone();
         let family_fonts = fonts.families.entry(family).or_insert(fallback);
-        if let Ok(bytes) = fs::read(format!("/System/Library/Fonts/{path}")) {
+        if let Ok(bytes) = fs::read(dir.join(path)) {
             let mut data = FontData::from_owned(bytes);
             data.index = index;
             fonts.font_data.insert(name.into(), data.into());
             family_fonts.insert(0, name.into());
         }
     }
-    if let Ok(bytes) = fs::read("/System/Library/Fonts/Apple Symbols.ttf") {
+    if let Ok(bytes) = fs::read(dir.join(symbols)) {
         fonts
             .font_data
             .insert("symbols".into(), FontData::from_owned(bytes).into());
@@ -62,11 +89,14 @@ pub fn theme(ctx: &Context) {
         }
     }
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    // The native video preview uses Core Text's automatic fallback. egui
-    // needs an explicit fallback for the same words in drafts and text edits.
-    if let Ok(bytes) = fs::read("/System/Library/Fonts/Supplemental/Arial Unicode.ttf")
-        .or_else(|_| fs::read("/System/Library/Fonts/STHeiti Light.ttc"))
-    {
+    // Match the subtitle renderer for drafts and text edits as well.
+    let supplemental =
+        || fs::read(dir.join(unicode[0])).or_else(|_| fs::read(dir.join(unicode[1])));
+    #[cfg(windows)]
+    let unicode = crate::files::subtitle_font().or_else(|_| supplemental());
+    #[cfg(not(windows))]
+    let unicode = supplemental();
+    if let Ok(bytes) = unicode {
         fonts
             .font_data
             .insert("unicode".into(), FontData::from_owned(bytes).into());

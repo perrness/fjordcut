@@ -668,9 +668,9 @@ impl Editor {
             inside(footer, footer.width() - 192., 0., 192., 36.),
             i::PAPER_PLANE_TILT,
             if listening {
-                tr("Send  ⌘Enter", "Send  ⌘Enter")
+                crate::language::hint!("Send  ⌘Enter", "Send  ⌘Enter")
             } else {
-                tr("Lagre  ⌘Enter", "Save  ⌘Enter")
+                crate::language::hint!("Lagre  ⌘Enter", "Save  ⌘Enter")
             },
             if can_send {
                 Btn::Primary

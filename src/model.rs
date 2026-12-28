@@ -151,8 +151,11 @@ pub struct Media {
 
 impl Media {
     pub(crate) fn validate(&self) -> Result<()> {
+        let absolute = self.path.is_absolute();
+        #[cfg(windows)]
+        let absolute = absolute || crate::files::mac_reference(&self.path);
         ensure!(
-            self.path.is_absolute() && !self.path.as_os_str().as_encoded_bytes().contains(&0),
+            absolute && !self.path.as_os_str().as_encoded_bytes().contains(&0),
             tr(
                 "Mediefilen må ha en absolutt sti",
                 "Media needs an absolute path"
@@ -394,6 +397,11 @@ pub struct Overlay {
     /// Source time in a video or start offset into a looping GIF.
     #[serde(default, skip_serializing_if = "zero_ms")]
     pub offset_ms: Ms,
+    /// A trim can land between millisecond labels. Keep the exact source
+    /// position even when the layer is subsequently moved or split.
+    #[cfg(windows)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) layer_start: Option<LayerStart>,
     /// Normalised centre from the top left and width relative to the canvas.
     pub x: f64,
     pub y: f64,
@@ -401,6 +409,13 @@ pub struct Overlay {
     pub opacity: f64,
     pub fade_in_ms: Ms,
     pub fade_out_ms: Ms,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LayerStart {
+    pub input_ms: Ms,
+    pub source_us: Ms,
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -771,6 +786,8 @@ impl Project {
             at_ms,
             duration_ms,
             offset_ms: 0,
+            #[cfg(windows)]
+            layer_start: None,
             grade: video.then(Grade::default),
             volume: 0.,
             x: 0.5,

@@ -78,7 +78,7 @@ impl Editor {
     }
 
     pub(super) fn choose_agent_folder(&mut self, path: &Path) -> Result<()> {
-        self.root = path.canonicalize()?;
+        self.root = crate::files::canonical(path)?;
         self.agents.chosen = true;
         self.agents.refreshed = None;
         // Remember the explicit choice for nested films without requiring
@@ -281,7 +281,7 @@ impl Editor {
                     )
                 })
                 .inner;
-            #[cfg(feature = "ui-test")]
+            #[cfg(all(feature = "ui-test", not(windows)))]
             self.test.remember_button(agent, b.rect);
             if let Err(e) = state {
                 ui.label(RichText::new(e.to_string()).color(ALERT).size(13.));
@@ -314,12 +314,12 @@ impl Editor {
             caption(
                 ui,
                 if listening {
-                    tr(
+                    crate::language::hint!(
                         "Høyreklikk i bildet, skriv og trykk ⌘Enter. Agenten venter nå. Stopp i klienten når du er ferdig.",
                         "Right-click the viewer, type and press ⌘Enter. Your agent is waiting. Stop in your client when done.",
                     )
                 } else {
-                    tr(
+                    crate::language::hint!(
                         "Lim inn lytteprompten i Claude Code eller Codex. Når det står «MCP lytter», høyreklikk i bildet, skriv og trykk ⌘Enter. Agenten kan også behandle åpne kommentarer. Stopp i klienten.",
                         "Paste the prompt into Claude Code or Codex. When you see “MCP listening”, right-click the viewer, type and press ⌘Enter. Your agent can also act on open comments. Stop in your client.",
                     )
@@ -461,9 +461,10 @@ impl Editor {
             self.agents.outcome = Some((true, e.to_string()));
             self.error(e);
         } else {
+            let undo = crate::language::hint!("⌘Z");
             let msg = translated!(
-                "Behandlet {count}  ·  Angre hele runden med ⌘Z",
-                "Reviewed {count}  ·  Undo this round with ⌘Z"
+                "Behandlet {count}  ·  Angre hele runden med {undo}",
+                "Reviewed {count}  ·  Undo this round with {undo}"
             );
             self.agents.round = Some(Round {
                 count,
@@ -505,12 +506,12 @@ impl Editor {
         let (info, label) = if round.undone {
             (
                 tr("Runden er angret", "Review undone").to_owned(),
-                tr("Gjør om  ⇧⌘Z", "Redo review  ⇧⌘Z"),
+                crate::language::hint!("Gjør om  ⇧⌘Z", "Redo review  ⇧⌘Z"),
             )
         } else {
             (
                 translated!("Behandlet {count}", "Reviewed {count}"),
-                tr("Angre runden  ⌘Z", "Undo review  ⌘Z"),
+                crate::language::hint!("Angre runden  ⌘Z", "Undo review  ⌘Z"),
             )
         };
         let clicked = ui
@@ -609,7 +610,7 @@ impl Editor {
                 translated!("Behandle {count} kommentarer", "Process {count} comments")
             };
             let r = ui.allocate_space(vec2(ui.available_width(), 36.)).1;
-            #[cfg(feature = "ui-test")]
+            #[cfg(all(feature = "ui-test", not(windows)))]
             self.test.remember_button(agent, r);
             run = action(
                 ui,
@@ -651,7 +652,7 @@ impl Editor {
             );
             caption(
                 ui,
-                tr(
+                crate::language::hint!(
                     "Bruker din innloggede klient og kvote. Sender tekst og klippinnstillinger. Endringer og svar lagres samlet. ⌘Z angrer hele runden.",
                     "Uses your signed-in client and quota. Sends text and clip settings. Edits and replies are saved together. ⌘Z undoes the round.",
                 ),

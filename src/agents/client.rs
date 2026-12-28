@@ -11,11 +11,12 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
+#[cfg(unix)]
+use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::{
     env,
     fs::{self, File},
     io::{Read, Seek, Write},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command},
     sync::{
@@ -42,6 +43,7 @@ struct ClaudeEvent {
 
 impl Agent {
     /// Finder launches with a minimal PATH. Never search the movie directory.
+    #[cfg(unix)]
     pub fn program(self) -> Option<PathBuf> {
         let home = PathBuf::from(env::var_os("HOME")?);
         let bin = match self {
@@ -79,6 +81,7 @@ impl Agent {
         })
     }
 
+    #[cfg(unix)]
     fn verify_desktop(self, program: &Path) -> Result<()> {
         if self == Self::Claude && program.ends_with("claude.app/Contents/MacOS/claude") {
             let error = tr(
@@ -94,8 +97,14 @@ impl Agent {
     }
 
     fn command(self, program: &Path, dir: &Path, sheet: Option<&str>) -> Result<Command> {
+        #[cfg(unix)]
         let mut cmd = Command::new(program);
+        #[cfg(windows)]
+        let mut cmd = crate::files::background(program);
         let mut paths = vec![program.parent().context("Client path")?.to_owned()];
+        #[cfg(windows)]
+        paths.push(crate::files::system_root()?.join("System32"));
+        #[cfg(unix)]
         paths.extend(
             [
                 "/usr/bin",
@@ -106,9 +115,9 @@ impl Agent {
             ]
             .map(PathBuf::from),
         );
-        cmd.current_dir(dir)
-            .env("PATH", env::join_paths(paths)?)
-            .process_group(0);
+        cmd.current_dir(dir).env("PATH", env::join_paths(paths)?);
+        #[cfg(unix)]
+        cmd.process_group(0);
         // Use the user's signed-in client. Do not pass a key accidentally
         // inherited from a developer shell to a paid API.
         for key in [
@@ -202,6 +211,7 @@ impl Agent {
         sheet: Option<&str>,
         cancel: &AtomicBool,
     ) -> Result<Object<Round>> {
+        #[cfg(unix)]
         self.verify_desktop(program)?;
         let dir = tempfile::tempdir()?;
         let mut command = self.command(program, dir.path(), sheet)?;
@@ -232,7 +242,13 @@ impl Agent {
                     "Kunne ikke starte klienten",
                     "Could not launch the client",
                 ))?,
+            #[cfg(windows)]
+            None,
         );
+        #[cfg(windows)]
+        {
+            child.1 = Some(super::windows::job(&child.0)?);
+        }
         let start = Instant::now();
         let status = loop {
             ensure!(!cancel.load(Ordering::Acquire), cancelled());
@@ -350,10 +366,14 @@ fn failure(agent: Agent, stderr: &[u8], stdout: &[u8]) -> anyhow::Error {
 
 /// The child owns its process group so cancelling a Node launcher also
 /// stops the CLI it started. An unreaped child still owns its PID.
-struct Running(Child);
+struct Running(
+    Child,
+    #[cfg(windows)] Option<std::os::windows::io::OwnedHandle>,
+);
 impl Drop for Running {
     fn drop(&mut self) {
         if matches!(self.0.try_wait(), Ok(None)) {
+            #[cfg(unix)]
             unsafe {
                 libc::kill(-(self.0.id() as i32), libc::SIGKILL);
             }
@@ -425,8 +445,8 @@ impl Run {
         let name = agent.name();
         let program = agent.program().with_context(|| {
             translated!(
-                "Fant ikke {name} på denne Macen.",
-                "Could not find {name} on this Mac."
+                "Fant ikke {name} på denne maskinen.",
+                "Could not find {name} on this computer."
             )
         })?;
         let stop = Arc::new(AtomicBool::new(false));

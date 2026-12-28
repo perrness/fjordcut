@@ -46,10 +46,11 @@ fn timestamp() -> Result<String> {
     let mut out = std::mem::MaybeUninit::<libc::tm>::uninit();
     // localtime_r initializes the caller's buffer when it returns non-null.
     let tm = unsafe {
-        ensure!(
-            !libc::localtime_r(&seconds, out.as_mut_ptr()).is_null(),
-            tr("Ugyldig tid", "Invalid time")
-        );
+        #[cfg(windows)]
+        let ok = libc::localtime_s(out.as_mut_ptr(), &seconds) == 0;
+        #[cfg(not(windows))]
+        let ok = !libc::localtime_r(&seconds, out.as_mut_ptr()).is_null();
+        ensure!(ok, tr("Ugyldig tid", "Invalid time"));
         out.assume_init()
     };
     Ok(format!(
@@ -69,7 +70,7 @@ impl Store {
         let path = self.path.with_extension("fjord.history");
         match fs::symlink_metadata(&path) {
             Ok(meta) => ensure!(
-                meta.is_dir(),
+                meta.is_dir() && !crate::files::is_link(&meta),
                 tr("Ugyldig versjonsmappe", "Invalid version folder")
             ),
             Err(err) if err.kind() == ErrorKind::NotFound => (),
@@ -177,7 +178,10 @@ mod tests {
             s.save_version(1, "bad", |_| anyhow::bail!("Denied"))
                 .is_err()
         );
+        #[cfg(unix)]
         std::os::unix::fs::symlink(root.path(), s.versions_dir()?)?;
+        #[cfg(windows)]
+        std::fs::write(s.versions_dir()?, "not a directory")?;
         assert!(s.save_version(1, "Linked", |_| Ok(())).is_err());
         assert!(s.versions().is_err());
         Ok(())

@@ -1,4 +1,4 @@
-//! Per-Mac playhead and zoom live separately from the shared edit. Merely
+//! Per-device playhead and zoom live separately from the shared edit. Merely
 //! looking around the timeline must never bump a revision or invalidate
 //! the agent's draft. Named versions are ordinary independent project files.
 use super::{Dialog, Editor, platform, state_folder, style::*};
@@ -157,9 +157,10 @@ impl Editor {
         self.accept(snap, true);
         self.dialog = None;
         self.notify(translated!(
-            "Gjenopprettet «{}»   ·   Angre ⌘Z",
-            "Restored “{}”   ·   Undo ⌘Z",
-            version.name
+            "Gjenopprettet «{}»   ·   Angre {}",
+            "Restored “{}”   ·   Undo {}",
+            version.name,
+            crate::language::hint!("⌘Z")
         ));
         Ok(())
     }
@@ -245,7 +246,10 @@ impl Editor {
                                 ui,
                                 inside(row, width + 4., 14., 31., 32.),
                                 i::FOLDER_OPEN,
-                                tr("Vis versjonen i Finder", "Reveal in Finder"),
+                                crate::language::hint!(
+                                    "Vis versjonen i Finder",
+                                    "Reveal in Finder"
+                                ),
                                 false,
                                 true,
                             ) {
@@ -280,7 +284,7 @@ impl Editor {
         }
         ui.add_space(8.);
         ui.label(
-            RichText::new(tr(
+            RichText::new(crate::language::hint!(
                 "Versjonene deler originalfilene. Du kan angre en gjenoppretting med ⌘Z.",
                 "Versions share source files. Undo a restore with ⌘Z.",
             ))

@@ -3,7 +3,7 @@ use fjordcut::{color::Look, library::*, model::*};
 
 fn media(name: &str, kind: Kind, duration_ms: Ms) -> Media {
     Media {
-        path: format!("/tmp/{name}").into(),
+        path: std::env::temp_dir().join(name),
         kind,
         duration_ms,
         id: 0,

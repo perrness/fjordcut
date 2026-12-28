@@ -4,7 +4,7 @@ use fjordcut::{clipboard::Bundle, color::Look, model::*};
 fn asset(path: &str, kind: Kind) -> Media {
     Media {
         id: 0,
-        path: format!("/tmp/{path}").into(),
+        path: std::env::temp_dir().join(path),
         kind,
         duration_ms: 10000,
         width: 1280,

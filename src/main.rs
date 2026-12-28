@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use anyhow::{Context, Result, bail};
 use std::{env, io, path::Path};
 
@@ -92,7 +94,27 @@ fn main() -> Result<()> {
             println!("{USAGE}");
             Ok(())
         }
-        _ if args.len() <= 1 => fjordcut::ui::run(args.first().map(Into::into)),
+        _ if args.len() <= 1 => {
+            let result = fjordcut::ui::run(args.first().map(Into::into));
+            #[cfg(windows)]
+            if let Err(error) = &result {
+                // Explorer starts a GUI executable without a console. Keep
+                // command-line and MCP failures exclusively on stderr.
+                use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+                let message: Vec<u16> = format!("{error:#}").encode_utf16().chain([0]).collect();
+                let title: Vec<u16> = "Fjordcut".encode_utf16().chain([0]).collect();
+                // Both buffers are terminated and live through the modal call.
+                unsafe {
+                    MessageBoxW(
+                        std::ptr::null_mut(),
+                        message.as_ptr(),
+                        title.as_ptr(),
+                        MB_ICONERROR,
+                    );
+                }
+            }
+            result
+        }
         _ => bail!("{USAGE}"),
     }
 }

@@ -91,7 +91,7 @@ impl Editor {
                     .min_by_key(|m| (!m.music, Some(m.id) == active.map(|a| a.media)))
                     .map(|m| m.id)
             })
-            .context(tr(
+            .context(crate::language::hint!(
                 "Importer musikk eller lyd med ⌘I først",
                 "Import music or audio first with ⌘I",
             ))?;
@@ -190,7 +190,7 @@ impl Editor {
         self.tab = Tab::Audio;
         self.change(true);
         self.save()?;
-        self.notify(tr(
+        self.notify(crate::language::hint!(
             "Musikk lagt på   ·   ⌘Z for å angre",
             "Music applied   ·   ⌘Z to undo",
         ));

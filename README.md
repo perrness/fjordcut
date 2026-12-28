@@ -1,6 +1,6 @@
 # Fjordcut
 
-A local video editor for Apple Silicon Macs. Cut a trip by hand, ask Codex or Claude Code for a rough cut, or switch between the two in the same project.
+A local video editor for Windows x64 and Apple Silicon Macs. Cut a trip by hand, ask Codex or Claude Code for a rough cut, or switch between the two in the same project.
 
 **[Latest download and release notes](https://github.com/perrness/fjordcut/releases/latest)** · [Manual](docs/Manual-en.md) · [Shortcuts](docs/Manual-en.md#shortcuts) · [Norwegian manual](docs/Manual-no.md)
 
@@ -10,6 +10,12 @@ A local video editor for Apple Silicon Macs. Cut a trip by hand, ask Codex or Cl
 
 ## Install and open
 
+### Windows
+
+Under **Assets**, download the file ending in `-Windows-x64.zip`. Choose **Extract All** on the ZIP, open the extracted **Fjordcut** folder and run **Fjordcut.exe**. Keep the other files and folders beside it. Windows may show an unknown publisher warning on first launch. If you have 0.1.5, extract the new ZIP to a fresh writable folder once. From 0.1.6, click **Update available** to download and verify a signed update inside Fjordcut. Choose **Install and restart** to save and reopen your project or keep working and install on quit. Use **Menu → Check for Updates…** for a manual check. See [Windows setup, shortcuts, project transfer and build instructions](docs/Windows.md).
+
+### Mac
+
 You need **Apple Silicon and macOS 13 or later**. Under **Assets**, download the file ending in `-macOS-arm64.zip` (about 570 MB). It includes Whisper Turbo for offline subtitles.
 
 1. Double-click the ZIP if your browser has not already unpacked it.
@@ -18,7 +24,7 @@ You need **Apple Silicon and macOS 13 or later**. Under **Assets**, download the
 
 **Fjordcut is the only app you need to start.** It runs the included FFmpeg and Whisper Turbo automatically when needed. Editing, subtitling, grading and exporting work offline without a terminal, server, account or subscription. Connecting your own AI client is optional.
 
-### Get updates
+### Get updates on Mac
 
 **On 0.1.4 or earlier?** Follow the installation steps above once to get the built-in updater.
 
@@ -53,7 +59,7 @@ Drag the library divider to change the number of columns, double-click to reset 
 
 ### Subtitle a conversation
 
-Choose **Timeline → Generate Subtitles…**, select the spoken language and review the draft. Mark a range with **I** and **O** first to subtitle just that part. Recognition runs offline on the Mac. The app includes the model and needs no API key or separate installation.
+Choose **Timeline → Generate Subtitles…**, select the spoken language and review the draft. Mark a range with **I** and **O** first to subtitle just that part. Recognition runs offline on your computer. The app includes the model and needs no API key or separate installation.
 
 You can also ask a [connected agent](docs/MCP.md#tekst-samtalene) to “Add subtitles to the Norwegian conversations in Reise.fjord.” Correct any names on the timeline before exporting. The text becomes part of the picture. **⌘Z** undoes the whole insertion.
 
@@ -123,7 +129,7 @@ Click the project name and choose **Find missing files in a folder** to reconnec
 
 ## Formats
 
-Fjordcut uses the macOS media frameworks for compatible media, including many H.264, HEVC and ProRes files. When necessary, FFmpeg creates a local working copy under `~/Library/Caches/Fjordcut`. The first conversion can take time and disk space. Original media is preserved.
+On Windows, Fjordcut uses bundled FFmpeg and FFprobe executables. On Mac, Fjordcut uses the macOS media frameworks for compatible media, including many H.264, HEVC and ProRes files. When necessary, FFmpeg creates a local working copy under `~/Library/Caches/Fjordcut`. The first conversion can take time and disk space. Original media is preserved.
 
 The [import list](src/media.rs) includes MP4, MOV, MKV, MXF, WebM, AVI, MPEG-TS, MTS, WAV, AIFF, AAC, MP3, FLAC, Ogg, Opus, PNG, JPEG, HEIC, TIFF, WebP and GIF. The actual streams must be decodable. Encrypted media, proprietary camera formats and some codec combinations may fail. Fjordcut uses one video stream and the first audio track in each file.
 
@@ -141,7 +147,7 @@ Choose 480p, 720p, 1080p, 1440p or 2160p with landscape, portrait or square fram
 
 ## Build and test
 
-Fjordcut is written in Rust with native macOS integration for AVFoundation, Core Image, Metal and VideoToolbox. See the [development instructions](docs/Development.md), [manual release workflow](docs/Releases.md) and [English walkthrough](docs/English.md).
+Fjordcut is written in Rust with a [Windows backend](docs/Windows.md) and native macOS integration for AVFoundation, Core Image, Metal and VideoToolbox. See the [development instructions](docs/Development.md), [manual release workflow](docs/Releases.md) and [English walkthrough](docs/English.md).
 
 The screenshots come from the app’s window tests with an English example project. The test draws the rendered frame where macOS normally displays a separate video surface. The [sample artwork and audio](assets/README.md) are synthetic.
 

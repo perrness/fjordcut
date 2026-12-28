@@ -114,7 +114,7 @@ impl Editor {
         }
         ui.add_space(9.);
         ui.label(
-            RichText::new(tr(
+            RichText::new(crate::language::hint!(
                 "Merker beholder tidspunktet når du klipper. Hopp mellom dem med ⇧↑ og ⇧↓.",
                 "Markers stay at their times as you edit. Jump between them with ⇧↑ and ⇧↓.",
             ))

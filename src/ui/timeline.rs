@@ -69,6 +69,8 @@ enum Mode {
 }
 struct Gesture {
     trim: Option<VideoTrim>,
+    #[cfg(windows)]
+    layer_trim: Option<crate::media::windows::LayerTrim>,
     revision: u64,
     mode: Mode,
     segment: Option<Segment>,
@@ -76,6 +78,50 @@ struct Gesture {
     scale: Scale,
     last_delta: Option<Ms>,
 }
+
+impl Gesture {
+    fn begin(
+        p: &Project,
+        revision: u64,
+        mode: Mode,
+        segment: Option<Segment>,
+        start_x: f32,
+        scale: Scale,
+    ) -> Self {
+        Self {
+            trim: segment
+                .filter(|s| {
+                    s.category == Category::Video && matches!(mode, Mode::Left | Mode::Right)
+                })
+                .and_then(|s| VideoTrim::capture(p, s)),
+            #[cfg(windows)]
+            layer_trim: segment
+                .filter(|s| s.category == Category::Graphics && mode == Mode::Left)
+                .and_then(|s| crate::media::windows::LayerTrim::capture(p, s.id)),
+            revision,
+            mode,
+            segment,
+            start_x,
+            scale,
+            last_delta: None,
+        }
+    }
+
+    fn adjust(&self, p: &mut Project, segment: Segment, delta: Ms) -> Ms {
+        if let Some(trim) = &self.trim {
+            return trim.adjust(p, segment, self.mode, delta, self.scale.end);
+        }
+        let next = adjust(p, segment, self.mode, delta, self.scale.end);
+        #[cfg(windows)]
+        if let Some(trim) = &self.layer_trim
+            && let Some(layer) = p.overlays.iter_mut().find(|o| o.id == segment.id)
+        {
+            layer.layer_start = trim.input_at(next);
+        }
+        next
+    }
+}
+
 struct Lane {
     category: Category,
     bottom: f32,
@@ -240,7 +286,10 @@ impl Editor {
             tr("Tekst", "Text"),
             if active { Btn::Quiet } else { Btn::Disabled },
         )
-        .on_hover_text(tr("Legg til tittel  ⌘T", "Add a title  ⌘T"))
+        .on_hover_text(crate::language::hint!(
+            "Legg til tittel  ⌘T",
+            "Add a title  ⌘T"
+        ))
         .clicked()
         {
             self.add_text();
@@ -271,21 +320,25 @@ impl Editor {
             pos2(bar.left() + LABEL + 273., bar.bottom() - 12.),
         );
         for (index, (symbol, action, tip)) in [
-            (i::COPY, Action::Copy, tr("Kopier  ⌘C", "Copy  ⌘C")),
+            (
+                i::COPY,
+                Action::Copy,
+                crate::language::hint!("Kopier  ⌘C", "Copy  ⌘C"),
+            ),
             (
                 i::CLIPBOARD,
                 Action::Paste,
-                tr("Lim inn ved spillehodet  ⌘V", "Paste at playhead  ⌘V"),
+                crate::language::hint!("Lim inn ved spillehodet  ⌘V", "Paste at playhead  ⌘V"),
             ),
             (
                 i::STACK_PLUS,
                 Action::Duplicate,
-                tr("Dupliser  ⌘D", "Duplicate  ⌘D"),
+                crate::language::hint!("Dupliser  ⌘D", "Duplicate  ⌘D"),
             ),
             (
                 i::PALETTE,
                 Action::PasteGrade,
-                tr(
+                crate::language::hint!(
                     "Lim inn farger og kamera-LUT  ⌥⌘V",
                     "Paste grade and camera LUT  ⌥⌘V",
                 ),
@@ -348,7 +401,7 @@ impl Editor {
                 Btn::Disabled
             },
         )
-        .on_hover_text(tr(
+        .on_hover_text(crate::language::hint!(
             "Høyreklikk i bildet for å peke   ·   R / ⇧R",
             "Right-click the viewer to point   ·   R / ⇧R",
         ))
@@ -1001,19 +1054,14 @@ impl Editor {
                 }
                 None => (None, Mode::Scrub),
             };
-            self.rail.gesture = Some(Gesture {
-                trim: segment
-                    .filter(|s| {
-                        s.category == Category::Video && matches!(mode, Mode::Left | Mode::Right)
-                    })
-                    .and_then(|s| VideoTrim::capture(&self.p, s)),
-                revision: self.revision,
+            self.rail.gesture = Some(Gesture::begin(
+                &self.p,
+                self.revision,
                 mode,
                 segment,
-                start_x: pt.x,
+                pt.x,
                 scale,
-                last_delta: None,
-            });
+            ));
             if mode == Mode::Scrub {
                 self.select_at(scale.ms(pt.x));
             }
@@ -1053,11 +1101,7 @@ impl Editor {
                         ctx.set_cursor_icon(CursorIcon::Grabbing);
                     } else if changed {
                         let mode = drag.mode;
-                        let next = if let Some(trim) = &drag.trim {
-                            trim.adjust(&mut self.p, segment, mode, delta, scale.end)
-                        } else {
-                            adjust(&mut self.p, segment, mode, delta, scale.end)
-                        };
+                        let next = drag.adjust(&mut self.p, segment, delta);
                         self.head = next.clamp(0, self.p.duration().saturating_sub(1).max(0));
                         if segment.category == Category::Video {
                             self.change(false);
@@ -1342,7 +1386,7 @@ mod tests {
         let mut p = Project::new("Trim");
         let id = p.import(crate::model::Media {
             id: 0,
-            path: "/tmp/source.mp4".into(),
+            path: std::env::temp_dir().join("source.mp4"),
             kind: crate::model::Kind::Video,
             duration_ms: 15000,
             width: 3840,
@@ -1367,7 +1411,7 @@ mod tests {
         let mut p = project();
         let mut gif = p.media[0].clone();
         gif.kind = Kind::Gif;
-        gif.path = "/tmp/sticker.gif".into();
+        gif.path = std::env::temp_dir().join("sticker.gif");
         gif.duration_ms = 400;
         gif.has_audio = false;
         let gif = p.import(gif);
@@ -1407,6 +1451,40 @@ mod tests {
         assert_eq!(saved.feedback[2].target.first.item_id, right);
         assert_eq!(positions(&saved), [None, Some(300), Some(900)]);
         assert_eq!(store.history(2, false, |_| Ok(()))?.project, initial);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn layer_handle_and_split_use_the_same_source_picture() -> anyhow::Result<()> {
+        let mut p = project();
+        p.fps_milli = 30000;
+        let layer = p.add_overlay(Some(p.media[0].id), None, 67, 170);
+        let mut split = p.clone();
+        split.split_item(layer, 133)?;
+        split.remove(layer)?;
+        let segment = tracks(&p, 300.)
+            .1
+            .into_iter()
+            .find(|s| s.id == layer)
+            .unwrap();
+        let scale = Scale {
+            left: 0.,
+            ppms: 1.,
+            end: 4000,
+        };
+        let drag = Gesture::begin(&p, 1, Mode::Left, Some(segment), 0., scale);
+        // The final position must not depend on intermediate pointer events.
+        for delta in [40, 103, 0, 66] {
+            drag.adjust(&mut p, segment, delta);
+        }
+        let mut expected = split.overlays[0].clone();
+        expected.id = layer;
+        assert_eq!(p.overlays[0], expected);
+        drag.adjust(&mut p, segment, 0);
+        assert_eq!(p.overlays[0].at_ms, 67);
+        assert_eq!(p.overlays[0].offset_ms, 0);
+        assert_eq!(p.overlays[0].layer_start, None);
         Ok(())
     }
 

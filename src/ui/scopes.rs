@@ -8,6 +8,7 @@ use eframe::egui::*;
 use egui_phosphor::regular as i;
 use std::time::{Duration, Instant};
 
+#[cfg(not(windows))]
 unsafe extern "C" {
     fn fc_scopes_enable(enabled: bool);
 }
@@ -59,7 +60,7 @@ impl Panel {
         });
     }
 
-    #[cfg(feature = "ui-test")]
+    #[cfg(all(feature = "ui-test", not(windows)))]
     pub fn ready(&self) -> bool {
         self.sample.is_some()
     }
@@ -68,8 +69,15 @@ impl Panel {
 impl Editor {
     pub(super) fn set_scopes(&mut self, enabled: bool) {
         self.scopes.active = enabled;
+        #[cfg(windows)]
+        {
+            self.player.scopes = enabled;
+        }
         self.scopes.sample = None;
-        unsafe { fc_scopes_enable(enabled) };
+        #[cfg(not(windows))]
+        unsafe {
+            fc_scopes_enable(enabled)
+        };
         if enabled {
             self.refresh();
         }

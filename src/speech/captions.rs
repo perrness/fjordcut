@@ -284,7 +284,7 @@ mod tests {
         let mut p = Project::new("Shorter cut");
         let id = p.import(Media {
             id: 0,
-            path: "/tmp/take.mov".into(),
+            path: std::env::temp_dir().join("take.mov"),
             kind: Kind::Video,
             duration_ms: 10_000,
             width: 640,

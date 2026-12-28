@@ -16,7 +16,6 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -324,7 +323,7 @@ impl Server {
     }
 
     fn inode_of(&self, project: &Path) -> Result<u64> {
-        Ok(fs::metadata(self.path(project, false)?)?.ino())
+        Ok(crate::files::identity_at(&self.path(project, false)?)?)
     }
 
     pub(super) fn resource(&mut self, method: &str, params: &Value) -> Result<Value> {

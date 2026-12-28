@@ -181,6 +181,11 @@ impl Bundle {
             next.overlays.push(o);
         }
         next.validate()?;
+        #[cfg(windows)]
+        if self.overlays.len() > 1 {
+            let first = next.overlays.len() - self.overlays.len();
+            crate::media::windows::place_layers(&mut next, |index, _| index >= first);
+        }
         *p = next;
         Ok(ids)
     }

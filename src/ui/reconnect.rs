@@ -29,9 +29,9 @@ impl Links {
         }
         let missing = sources
             .iter()
-            .filter(|m| !m.path.is_file())
+            .filter(|m| !m.path.is_absolute() || !m.path.is_file())
             .collect::<Vec<_>>();
-        let found = relink::folder(&missing, &target, |path| Ok(path.canonicalize()?))?;
+        let found = relink::folder(&missing, &target, |path| Ok(crate::files::canonical(path)?))?;
         let pending = missing
             .into_iter()
             .filter(|m| !found.iter().any(|r| r.before.id == m.id))
@@ -76,8 +76,9 @@ impl Editor {
         self.cache_media();
         self.change(true);
         self.notify(translated!(
-            "Koblet til {count} filer   ·   Angre ⌘Z",
-            "Relinked {count} files   ·   Undo ⌘Z"
+            "Koblet til {count} filer   ·   Angre {}",
+            "Relinked {count} files   ·   Undo {}",
+            crate::language::hint!("⌘Z")
         ));
         Ok(())
     }

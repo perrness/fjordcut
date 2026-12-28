@@ -38,15 +38,66 @@ pub(crate) struct Match {
     pub after: Media,
 }
 
+// A working copy made by macOS can have a padded edge, or include
+// slightly different container timing. Allow these differences only
+// for an identified original with matching size and sampled bytes.
+// Once transferred, a previously accepted longer endpoint may still be
+// needed on the next local move. Dimensions and fps must then match.
+#[cfg(windows)]
+pub(crate) fn compatible_recording(old: &Media, next: &Media) -> bool {
+    if old.sample.is_none() || old.sample != next.sample {
+        return false;
+    }
+    let mac = crate::files::mac_reference(&old.path);
+    if !mac && old.duration_ms <= next.duration_ms {
+        return false;
+    }
+    let delta = old.duration_ms.abs_diff(next.duration_ms);
+    match old.kind {
+        // Mac MP3 durations can include two extra 1152-sample frames
+        // at 44.1 kHz. Preserve that endpoint only for the same source.
+        Kind::Audio => {
+            delta <= 32
+                || (old.duration_ms > next.duration_ms
+                    && delta <= 53
+                    && media::extension(&old.path) == "mp3"
+                    && media::extension(&next.path) == "mp3")
+        }
+        Kind::Video if old.fps > 0. && next.fps > 0. => {
+            let same_size = (old.width, old.height) == (next.width, next.height);
+            let padded = mac
+                && old.prepared
+                && (old.width, old.height)
+                    == (
+                        next.width.next_multiple_of(2),
+                        next.height.next_multiple_of(2),
+                    );
+            let frames = |m: &Media| m.fps * m.duration_ms as f64 / 1000.;
+            let same_rate = (old.fps - next.fps).abs() < 0.01;
+            let converted = mac
+                && old.prepared
+                && (frames(old) - frames(next)).abs() <= 1.01
+                && (next.fps / old.fps - 1.).abs() <= 0.025;
+            (same_size || padded)
+                && (same_rate || converted)
+                && delta <= (1000. / next.fps).ceil().min(50.) as u64
+        }
+        _ => false,
+    }
+}
+
 impl Match {
     pub fn probe(old: &Media, path: &Path) -> Result<Self> {
         let mut next = media::probe(path)?;
+        let metadata = next.duration_ms == old.duration_ms
+            && (next.width, next.height) == (old.width, old.height)
+            && (next.fps - old.fps).abs() < 0.01;
+        #[cfg(windows)]
+        let metadata = metadata || compatible_recording(old, &next);
         ensure!(
             next.kind == old.kind
-                && next.duration_ms == old.duration_ms
-                && (next.width, next.height) == (old.width, old.height)
                 && next.has_audio == old.has_audio
-                && (next.fps - old.fps).abs() < 0.01
+                && metadata
                 && (old.sample.is_none() || old.sample == next.sample),
             translated!(
                 "Filen samsvarer ikke med {}",
@@ -54,6 +105,13 @@ impl Match {
                 old.name()
             )
         );
+        // A full-length clip may end at the slightly longer Mac label.
+        // Keep the edit intact. The Windows readers pad the final frame
+        // and silence to this endpoint, including after the next move.
+        #[cfg(windows)]
+        {
+            next.duration_ms = next.duration_ms.max(old.duration_ms);
+        }
         next.id = old.id;
         next.music = old.music;
         Ok(Self {
@@ -141,6 +199,19 @@ pub(crate) fn apply(p: &mut Project, matches: &[Match]) -> Result<()> {
         *m = item.after.clone();
     }
     next.validate()?;
+    #[cfg(windows)]
+    {
+        // Mac projects store millisecond offsets only. Resolve split video
+        // layers together when their original recording is first linked.
+        let imported: HashSet<_> = matches
+            .iter()
+            .filter(|m| m.before.kind == Kind::Video && crate::files::mac_reference(&m.before.path))
+            .map(|m| m.before.id)
+            .collect();
+        if !imported.is_empty() {
+            media::windows::place_layers(&mut next, |_, id| imported.contains(&id));
+        }
+    }
     *p = next;
     Ok(())
 }
@@ -148,6 +219,82 @@ pub(crate) fn apply(p: &mut Project, matches: &[Match]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn mac_container_rounding_requires_the_same_sampled_original() {
+        let mut old = Media {
+            id: 1,
+            path: "/Volumes/Film/sky.mkv".into(),
+            kind: Kind::Video,
+            duration_ms: 2000,
+            width: 322,
+            height: 182,
+            fps: 25.,
+            has_audio: true,
+            music: false,
+            prepared: true,
+            sample: Some((21218, 3473051558)),
+        };
+        let mut next = Media {
+            path: r"C:\Film\sky.mkv".into(),
+            width: 321,
+            height: 181,
+            duration_ms: 2021,
+            prepared: false,
+            ..old.clone()
+        };
+        assert!(compatible_recording(&old, &next));
+        next.duration_ms = 2100;
+        assert!(!compatible_recording(&old, &next));
+        next.duration_ms = 2021;
+        next.sample = Some((21218, 1));
+        assert!(!compatible_recording(&old, &next));
+        next.sample = old.sample;
+        old.prepared = false;
+        assert!(!compatible_recording(&old, &next));
+        old.prepared = true;
+        old.path = r"C:\Other\sky.mkv".into();
+        assert!(!compatible_recording(&old, &next));
+        old.path = "/Volumes/Film/sky.mkv".into();
+        old.sample = None;
+        next.sample = None;
+        assert!(!compatible_recording(&old, &next));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn longer_mp3_endpoint_requires_matching_samples_and_a_bounded_gap() {
+        let mut old = Media {
+            id: 1,
+            path: "/Volumes/Film/song.mp3".into(),
+            kind: Kind::Audio,
+            duration_ms: 12050,
+            width: 0,
+            height: 0,
+            fps: 0.,
+            has_audio: true,
+            music: true,
+            prepared: false,
+            sample: Some((21218, 3473051558)),
+        };
+        let mut next = Media {
+            path: r"C:\Film\song.mp3".into(),
+            duration_ms: 11999,
+            ..old.clone()
+        };
+        assert!(compatible_recording(&old, &next));
+        assert!(!compatible_recording(&next, &old));
+        next.duration_ms = 11996;
+        assert!(!compatible_recording(&old, &next));
+        next.duration_ms = 11999;
+        next.sample = Some((21218, 1));
+        assert!(!compatible_recording(&old, &next));
+        next.sample = old.sample;
+        old.path.set_extension("wav");
+        next.path.set_extension("wav");
+        assert!(!compatible_recording(&old, &next));
+    }
+
     #[test]
     fn moved_original_is_distinguished_from_another_file_of_the_same_size() -> Result<()> {
         let temp = tempfile::tempdir()?;

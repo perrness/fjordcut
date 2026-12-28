@@ -1,28 +1,45 @@
-//! Safe ownership boundary around the small Objective-C adapters for Apple's
-//! media APIs. No paths or timeline fragments are interpreted as commands.
+//! Shared media validation, edit plans and export transactions.
 use crate::{
     color::{self, Grade, Table},
     model::*,
 };
 use crate::{formats, language::tr};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
+#[cfg(windows)]
+pub(crate) mod windows;
+#[cfg(not(windows))]
+use anyhow::bail;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+#[cfg(not(windows))]
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(not(windows))]
 use std::{
     ffi::{CStr, CString, c_char, c_void},
+    os::fd::AsRawFd,
+    ptr::NonNull,
+};
+use std::{
     ops::Range,
     path::{Path, PathBuf},
-    ptr::NonNull,
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
+#[cfg(windows)]
+pub(crate) use windows::{Activity, Sampler, read_audio};
+#[cfg(windows)]
+pub use windows::{Scene, thumbnail};
+#[cfg(windows)]
+use windows::{audio_profile, native_probe};
 
+#[cfg(not(windows))]
 #[repr(C)]
 struct TableView {
     data: *const f32,
     size: u32,
 }
 
+#[cfg(not(windows))]
 unsafe extern "C" {
     fn fc_begin_activity(render: bool) -> *mut c_void;
     fn fc_end_activity(token: *mut c_void);
@@ -72,6 +89,7 @@ unsafe extern "C" {
     ) -> *mut c_char;
 }
 
+#[cfg(not(windows))]
 pub(crate) fn string(path: &Path) -> Result<CString> {
     Ok(CString::new(path.to_str().context(tr(
         "Stien må være gyldig UTF-8",
@@ -80,6 +98,7 @@ pub(crate) fn string(path: &Path) -> Result<CString> {
 }
 
 /// The native callee returns a new strdup-allocated, NUL-terminated JSON string.
+#[cfg(not(windows))]
 pub(crate) unsafe fn answer<T: DeserializeOwned>(ptr: *mut c_char) -> Result<T> {
     ensure!(
         !ptr.is_null(),
@@ -126,6 +145,7 @@ pub fn extension(path: &Path) -> String {
         .to_lowercase()
 }
 
+#[cfg(not(windows))]
 pub(crate) fn native_probe(path: &Path, still: bool) -> Result<Value> {
     let file = string(path)?;
     unsafe { answer(fc_probe(file.as_ptr(), still)) }
@@ -139,11 +159,13 @@ fn resolve_with_progress(m: &Media, progress: Option<&Progress>) -> Result<PathB
     if let Some(progress) = progress {
         progress.check()?;
     }
+    #[cfg(windows)]
+    crate::files::local_source(&m.path)?;
+    #[cfg(not(windows))]
     if m.prepared {
-        formats::prepare_with_progress(&m.path, progress)
-    } else {
-        Ok(m.path.clone())
+        return formats::prepare_with_progress(&m.path, progress);
     }
+    Ok(m.path.clone())
 }
 
 pub fn probe(path: &Path) -> Result<Media> {
@@ -151,7 +173,10 @@ pub fn probe(path: &Path) -> Result<Media> {
 }
 
 pub(crate) fn probe_with_progress(path: &Path, progress: Option<&Progress>) -> Result<Media> {
-    let path = path.canonicalize().with_context(|| {
+    if let Some(progress) = progress {
+        progress.check()?;
+    }
+    let path = crate::files::canonical(path).with_context(|| {
         crate::language::translated!("Fant ikke {}", "Could not find {}", path.display())
     })?;
     ensure!(
@@ -170,17 +195,24 @@ pub(crate) fn probe_with_progress(path: &Path, progress: Option<&Progress>) -> R
     let mut data = if ext == "cube" {
         color::cached_cube(&path)?;
         json!({"kind":"lut","duration_ms":0,"width":0,"height":0,"fps":0,"has_audio":false})
-    } else if still {
-        native_probe(&path, true)?
     } else {
-        match native_probe(&path, false) {
-            Ok(data) => data,
-            Err(e) => {
-                let prepared = formats::prepare_with_progress(&path, progress)
-                    .with_context(|| format!("{e}"))?;
-                let mut data = native_probe(&prepared, false)?;
-                data["prepared"] = json!(true);
-                data
+        #[cfg(windows)]
+        {
+            native_probe(&path, still, progress)?
+        }
+        #[cfg(not(windows))]
+        if still {
+            native_probe(&path, true)?
+        } else {
+            match native_probe(&path, false) {
+                Ok(data) => data,
+                Err(e) => {
+                    let prepared = formats::prepare_with_progress(&path, progress)
+                        .with_context(|| format!("{e}"))?;
+                    let mut data = native_probe(&prepared, false)?;
+                    data["prepared"] = json!(true);
+                    data
+                }
             }
         }
     };
@@ -195,8 +227,10 @@ pub(crate) fn probe_with_progress(path: &Path, progress: Option<&Progress>) -> R
 
 /// A series of source thumbnails uses one AVAsset and one image generator.
 /// Owned and released on the same background thread.
+#[cfg(not(windows))]
 pub(crate) struct Sampler(NonNull<c_void>, Ms);
 
+#[cfg(not(windows))]
 impl Sampler {
     pub fn open(m: &Media) -> Result<Self> {
         Self::new(m, 224, false)
@@ -231,12 +265,14 @@ impl Sampler {
     }
 }
 
+#[cfg(not(windows))]
 impl Drop for Sampler {
     fn drop(&mut self) {
         unsafe { fc_sampler_drop(self.0.as_ptr()) }
     }
 }
 
+#[cfg(not(windows))]
 pub fn thumbnail(m: &Media, at: Ms, width: u32) -> Result<String> {
     ensure!(
         matches!(m.kind, Kind::Video | Kind::Image | Kind::Gif),
@@ -272,6 +308,7 @@ pub(crate) fn envelope(m: &Media) -> Result<Vec<f32>> {
     audio_profile(m, true)
 }
 
+#[cfg(not(windows))]
 /// Stream the source at the same 48 kHz stereo s16le clock as the editor.
 /// Keep memory bounded. The native decoder owns a duplicate writer until
 /// AVFoundation returns. Shutting down the local stream below still wakes
@@ -317,6 +354,7 @@ pub(crate) fn read_audio<T>(
     })
 }
 
+#[cfg(not(windows))]
 fn audio_profile(m: &Media, rhythm: bool) -> Result<Vec<f32>> {
     ensure!(
         m.has_audio,
@@ -355,6 +393,7 @@ fn apply_grade(
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn layer_sources(p: &Project) -> impl Iterator<Item = (Id, Option<Id>, Ms, Ms, Ms)> + '_ {
     p.overlays
         .iter()
@@ -538,8 +577,10 @@ fn plan_with(
 }
 
 /// Scope a user-initiated task to its worker, including error and cancel paths.
+#[cfg(not(windows))]
 pub(crate) struct Activity(*mut c_void);
 
+#[cfg(not(windows))]
 impl Activity {
     pub(crate) fn analysis() -> Self {
         Self(unsafe { fc_begin_activity(false) })
@@ -549,6 +590,7 @@ impl Activity {
     }
 }
 
+#[cfg(not(windows))]
 impl Drop for Activity {
     fn drop(&mut self) {
         unsafe { fc_end_activity(self.0) }
@@ -574,6 +616,7 @@ impl SpeechMix {
         let (mut plan, _) = plan_with(p, 180, true, |m| Ok(m.path.clone()))?;
         let mut audio = std::mem::take(plan["audio"].as_array_mut().context("Missing audio plan")?);
         audio.retain(|a| in_window(a, &range));
+        #[cfg(not(windows))]
         let prepared: std::collections::HashSet<_> = p
             .media
             .iter()
@@ -583,7 +626,9 @@ impl SpeechMix {
         let mut groups: Vec<Range<Ms>> = vec![];
         for track in &mut audio {
             progress.check()?;
+            #[cfg(not(windows))]
             let src = Path::new(track["path"].as_str().context("Missing audio source")?);
+            #[cfg(not(windows))]
             if prepared.contains(src) {
                 track["path"] = json!(formats::prepare_with_progress(src, Some(progress))?);
             }
@@ -603,6 +648,7 @@ impl SpeechMix {
         Ok(Self { audio, groups })
     }
 
+    #[cfg(not(windows))]
     pub fn write(&self, range: Range<Ms>, output: &Path, progress: &Progress) -> Result<()> {
         let mut audio: Vec<_> = self
             .audio
@@ -616,11 +662,12 @@ impl SpeechMix {
         let plan = json!({"speech":true, "audio":audio, "duration_ms":range.end});
         let scene = Scene::build(None, range.end, plan, &[])?;
         formats::speech_wav(output, progress, |fd| {
-            scene.write_excerpt(fd, range.start, range.end - range.start)
+            scene.write_excerpt(fd.as_raw_fd(), range.start, range.end - range.start)
         })
     }
 }
 
+#[cfg(not(windows))]
 pub struct Scene {
     pub(crate) handle: NonNull<c_void>,
     duration: Ms,
@@ -628,14 +675,17 @@ pub struct Scene {
 
 // A prepared scene moves to a single consumer. No shared Rust references
 // cross threads. AppKit retains its own AVFoundation references for playback.
+#[cfg(not(windows))]
 unsafe impl Send for Scene {}
 
+#[cfg(not(windows))]
 impl Drop for Scene {
     fn drop(&mut self) {
         unsafe { fc_scene_drop(self.handle.as_ptr()) };
     }
 }
 
+#[cfg(not(windows))]
 impl Scene {
     /// Interleaved 16-bit stereo at 48 kHz, exactly 48 frames per ms.
     pub(crate) fn excerpt(&self, start: Ms, duration: Ms) -> Result<Vec<u8>> {
@@ -925,8 +975,10 @@ pub struct Progress {
     pub permille: AtomicU32,
 }
 
+#[cfg(not(windows))]
 pub(crate) struct Span<'a>(pub &'a Progress, pub f64, pub f64);
 
+#[cfg(not(windows))]
 extern "C" fn report(ctx: *mut c_void, fraction: f64) -> bool {
     // All native export functions call this synchronously.
     let Span(progress, base, scale) = unsafe { &*ctx.cast::<Span<'_>>() };
@@ -986,10 +1038,12 @@ pub fn validate_output(codec: Codec, quality: Quality, dest: &Path) -> Result<()
             codec.extensions().join(", .")
         )
     );
-    if !matches!(
-        codec,
-        Codec::H264 | Codec::Hevc10 | Codec::Prores422 | Codec::ProresHq
-    ) || ext == "mkv"
+    if cfg!(windows)
+        || !matches!(
+            codec,
+            Codec::H264 | Codec::Hevc10 | Codec::Prores422 | Codec::ProresHq
+        )
+        || ext == "mkv"
     {
         formats::ffmpeg()?;
     }
@@ -1023,6 +1077,7 @@ pub fn export_with_quality(
         .prefix(".fjordcut-")
         .tempdir_in(folder)?;
     let output = temp.path().join(format!("render.{ext}"));
+    #[cfg(not(windows))]
     let scene = Scene::offline(
         p,
         if codec.audio_only() {
@@ -1040,6 +1095,9 @@ pub fn export_with_quality(
     } else {
         p.aspect.size(resolution.pixels())
     };
+    #[cfg(windows)]
+    let frames = windows::render(p, resolution, codec, quality, &output, progress)?;
+    #[cfg(not(windows))]
     let mode = match codec {
         Codec::H264 => Some(0),
         Codec::Hevc10 => Some(1),
@@ -1047,6 +1105,7 @@ pub fn export_with_quality(
         Codec::ProresHq => Some(3),
         _ => None,
     };
+    #[cfg(not(windows))]
     let frames = if let Some(mode) = mode {
         let remux = ext == "mkv";
         let native = if remux {
@@ -1100,13 +1159,18 @@ pub fn export_with_quality(
     progress.check()?;
     let bytes = output.metadata()?.len();
     ensure!(bytes > 0, tr("Tom eksportfil", "Empty export file"));
-    let file = string(&output)?;
-    // RENAME_EXCL is atomic and never replaces an existing file, even if
-    // another app created it while we were rendering.
-    let target = string(dest)?;
-    let result = unsafe { libc::renamex_np(file.as_ptr(), target.as_ptr(), libc::RENAME_EXCL) };
-    if result != 0 {
-        return Err(std::io::Error::last_os_error().into());
+    #[cfg(windows)]
+    windows::publish(&output, dest)?;
+    #[cfg(not(windows))]
+    {
+        let file = string(&output)?;
+        // RENAME_EXCL is atomic and never replaces an existing file, even if
+        // another app created it while we were rendering.
+        let target = string(dest)?;
+        let result = unsafe { libc::renamex_np(file.as_ptr(), target.as_ptr(), libc::RENAME_EXCL) };
+        if result != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
     }
     progress.permille.store(1000, Ordering::Relaxed);
     Ok(Exported {
@@ -1130,7 +1194,7 @@ mod tests {
         let mut p = Project::new("Cuts");
         let m = p.import(Media {
             id: 0,
-            path: "/tmp/shot.mov".into(),
+            path: std::env::temp_dir().join("shot.mov"),
             kind: Kind::Video,
             duration_ms: 10000,
             width: 3840,

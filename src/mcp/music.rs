@@ -13,7 +13,6 @@ use anyhow::{Context, bail, ensure};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::{
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -121,6 +120,16 @@ impl Source {
         self.check()?;
         let media = media::probe_with_progress(&self.path, Some(progress))?;
         progress.check()?;
+        // A verified Mac recording can keep a slightly longer endpoint
+        // after relinking. Analyze the same padded range as playback.
+        #[cfg(windows)]
+        let media = match &self.binding {
+            Some(b) if crate::relink::compatible_recording(&b.media, &media) => Media {
+                duration_ms: b.media.duration_ms,
+                ..media
+            },
+            _ => media,
+        };
         if let Some(b) = &self.binding {
             let original = &b.media;
             ensure!(
@@ -140,12 +149,13 @@ impl Source {
 
     fn check(&self) -> Result<()> {
         ensure!(
-            source_key(&self.path)? == self.key && self.path.canonicalize()? == self.path,
+            source_key(&self.path)? == self.key
+                && crate::files::canonical(&self.path)? == self.path,
             "Music file changed. Run analyze_music again."
         );
         if let Some(b) = &self.binding {
             ensure!(
-                b.project.metadata()?.ino() == b.inode,
+                crate::files::identity_at(&b.project)? == b.inode,
                 "Project changed. Run analyze_music again."
             );
         }

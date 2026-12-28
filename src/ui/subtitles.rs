@@ -46,7 +46,7 @@ impl Panel {
 }
 
 impl Editor {
-    #[cfg(feature = "ui-test")]
+    #[cfg(all(feature = "ui-test", not(windows)))]
     pub(super) fn subtitle_preview_ready(&mut self) -> bool {
         let Some(job) = &mut self.subtitles.job else {
             panic!("Transcribe did not start: {:?}", self.message);
@@ -111,7 +111,7 @@ impl Editor {
             self.select(id, true);
         }
         self.dialog = None;
-        self.notify(tr(
+        self.notify(crate::language::hint!(
             "Undertekster lagt til. Angre med ⌘Z.",
             "Subtitles added. Undo with ⌘Z.",
         ));
@@ -121,7 +121,7 @@ impl Editor {
     pub(super) fn subtitles_modal(&mut self, ui: &mut Ui) {
         let panel = &mut self.subtitles;
         let Some(job) = &mut panel.job else {
-            ui.label(tr(
+            ui.label(crate::language::hint!(
                 "Whisper Turbo gjenkjenner tale på Macen. Du får se teksten før du legger den på tidslinjen.",
                 "Whisper Turbo recognizes speech on your Mac. Review the text before adding it to the timeline.",
             ));
@@ -213,7 +213,10 @@ impl Editor {
                 ui.ctx().request_repaint_after(Duration::from_millis(125));
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(tr("Transkriberer på Macen…", "Transcribing on your Mac…"));
+                    ui.label(crate::language::hint!(
+                        "Transkriberer på Macen…",
+                        "Transcribing on your Mac…"
+                    ));
                 });
                 ui.add(ProgressBar::new(job.percent() as f32 / 100.).show_percentage());
                 if btn(ui, i::X, tr("Avbryt", "Cancel"), Btn::Soft) {

@@ -1,13 +1,12 @@
 //! Register only in the selected folder. Never edit global trust, launch a
 //! program from a config file, or overwrite a server owned by someone else.
 use super::Agent;
-use crate::language::tr;
+use crate::{files, language::tr};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
     io::{ErrorKind, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
 
@@ -33,7 +32,11 @@ fn existing(command: &str, dir: &str, exe: &str, args: &[&str]) -> Result<Link> 
     ensure!(
         exe == command
             || (Path::new(exe).is_absolute()
-                && Path::new(exe).ends_with("Contents/MacOS/fjordcut")),
+                && (Path::new(exe).ends_with("Contents/MacOS/fjordcut")
+                    || (cfg!(windows)
+                        && Path::new(exe)
+                            .file_name()
+                            .is_some_and(|n| n.eq_ignore_ascii_case("Fjordcut.exe"))))),
         conflict()
     );
     Ok(Link::Moved)
@@ -53,24 +56,32 @@ fn invalid() -> &'static str {
     )
 }
 
-fn read(path: &Path) -> Result<Option<(String, fs::Metadata)>> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
+type FileIdentity = (u64, u64);
+
+fn read(path: &Path) -> Result<Option<(String, FileIdentity)>> {
+    let file = match files::regular(path, OpenOptions::new().read(true)) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         r => r.context(invalid())?,
     };
     let m = file.metadata()?;
-    ensure!(
-        m.is_file() && m.nlink() == 1 && m.len() <= MAX_BYTES,
-        invalid()
-    );
+    ensure!(m.len() <= MAX_BYTES, invalid());
+    #[cfg(unix)]
+    let volume = {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(m.nlink() == 1, invalid());
+        m.dev()
+    };
+    #[cfg(windows)]
+    let volume = {
+        let info = files::handle_info(&file)?;
+        ensure!(info.nNumberOfLinks == 1, invalid());
+        u64::from(info.dwVolumeSerialNumber)
+    };
+    let identity = (volume, files::identity(&file)?);
     let mut original = String::new();
     file.take(MAX_BYTES + 1).read_to_string(&mut original)?;
     ensure!(original.len() as u64 == m.len(), invalid());
-    Ok(Some((original, m)))
+    Ok(Some((original, identity)))
 }
 
 impl Agent {
@@ -78,7 +89,7 @@ impl Agent {
         self.settings(root, None)
     }
 
-    #[cfg(any(test, feature = "ui-test"))]
+    #[cfg(any(test, all(feature = "ui-test", not(windows))))]
     pub fn configured(self, root: &Path) -> Result<bool> {
         Ok(self.link(root)? == Link::Ready)
     }
@@ -88,8 +99,8 @@ impl Agent {
     }
 
     fn settings(self, folder: &Path, change: Option<bool>) -> Result<Link> {
-        let root = folder.canonicalize()?;
-        let home = std::env::var_os("HOME").and_then(|p| fs::canonicalize(p).ok());
+        let root = files::canonical(folder)?;
+        let home = std::env::home_dir().and_then(|p| files::canonical(&p).ok());
         ensure!(
             root.is_dir() && root.parent().is_some() && home.is_some_and(|p| !p.starts_with(&root)),
             tr(
@@ -99,12 +110,16 @@ impl Agent {
         );
         let file = root.join(self.config());
         let parent = file.parent().context(invalid())?;
-        ensure!(!parent.is_symlink(), invalid());
+        match parent.symlink_metadata() {
+            Ok(m) => ensure!(m.is_dir() && !files::is_link(&m), invalid()),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e).context(invalid()),
+        }
         if self == Self::Codex
             && let Some(global) = std::env::var_os("CODEX_HOME")
         {
             ensure!(
-                fs::canonicalize(&global)
+                files::canonical(Path::new(&global))
                     .as_deref()
                     .unwrap_or(Path::new(&global))
                     != parent,
@@ -133,7 +148,7 @@ impl Agent {
                 fs::create_dir(parent)?;
             }
             ensure!(
-                parent.canonicalize()? == parent && !parent.is_symlink(),
+                files::canonical(parent)? == parent && !files::is_link(&parent.symlink_metadata()?),
                 invalid()
             );
             let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
@@ -141,11 +156,8 @@ impl Agent {
             tmp.as_file().sync_all()?;
             if let Some((old, metadata)) = original {
                 // Recheck for concurrent updates immediately before replacing.
-                let (now, m) = read(&file)?.context(conflict())?;
-                ensure!(
-                    old == now && m.ino() == metadata.ino() && m.dev() == metadata.dev(),
-                    conflict()
-                );
+                let (now, identity) = read(&file)?.context(conflict())?;
+                ensure!(old == now && identity == metadata, conflict());
                 tmp.persist(file)?;
             } else {
                 tmp.persist_noclobber(file)?;
@@ -308,12 +320,17 @@ fn claude(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     #[test]
     fn scoped_registration_round_trips_without_duplicate_servers() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let root = temp.path().join("Sjøen '24 \"natt\" 🏔");
+        let root = temp.path().join(if cfg!(windows) {
+            "Sjøen '24 natt 🏔"
+        } else {
+            "Sjøen '24 \"natt\" 🏔"
+        });
         fs::create_dir(&root)?;
         for agent in Agent::ALL {
             let file = root.join(agent.config());
@@ -400,13 +417,25 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("folder");
         fs::create_dir(&root)?;
+        #[cfg(unix)]
         symlink(temp.path(), root.join(".codex"))?;
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new(files::system_exe("cmd.exe")?)
+                .args(["/d", "/c", "mklink", "/j", ".codex", ".."])
+                .current_dir(&root)
+                .status()?
+                .success()
+        );
         assert!(Agent::Codex.configure(&root, true).is_err());
         assert!(!temp.path().join("config.toml").exists());
         let file = root.join(".mcp.json");
         let target = temp.path().join("other");
         fs::write(&target, "{}")?;
+        #[cfg(unix)]
         symlink(&target, &file)?;
+        #[cfg(windows)]
+        fs::hard_link(&target, &file)?;
         assert!(Agent::Claude.configure(&root, true).is_err());
         assert_eq!(fs::read_to_string(target)?, "{}");
         fs::remove_file(&file)?;

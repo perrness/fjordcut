@@ -89,7 +89,7 @@ impl Editor {
         self.show_dialog(super::Dialog::Help);
     }
     pub(super) fn help_modal(&mut self, ui: &mut Ui) {
-        let contents = chapters(tr(NO, EN));
+        let contents = chapters(crate::language::hint!(NO, EN));
         let w = ui.available_width();
         let guide = &mut self.guide;
         let search = ui.allocate_space(vec2(w, 34.)).1;
@@ -213,10 +213,57 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn windows_manuals_explain_in_app_updates() {
+        for (manual, phrases) in [
+            (
+                NO,
+                [
+                    "kontrollerer signaturen",
+                    "avbryte nedlastingen",
+                    "Installer og start på nytt",
+                    "installeres når du avslutter",
+                ],
+            ),
+            (
+                EN,
+                [
+                    "checks its signature",
+                    "cancel the download",
+                    "Install and restart",
+                    "install when you quit",
+                ],
+            ),
+        ] {
+            let text = crate::language::windows_hint(manual);
+            assert!(text.contains("0.1.5") && text.contains("Fjordcut.exe"));
+            assert!(!text.contains("0.1.4"));
+            for phrase in phrases {
+                assert!(
+                    text.contains(phrase),
+                    "Missing update instructions: {phrase}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn both_manuals_have_all_chapters_and_shortcuts() {
         let mut rows = vec![];
-        for input in [NO, EN] {
+        for input in [crate::language::hint!(NO), crate::language::hint!(EN)] {
+            #[cfg(windows)]
+            assert!(
+                !input.contains(['⌘', '⌥', '⇧'])
+                    && !input.contains("Finder")
+                    && !input.contains("Mac")
+                    && !input.contains("macOS")
+                    && !input.contains("Fjordcut →")
+                    && input.contains("Fjordcut.exe")
+                    && input.contains("FFprobe")
+                    && (input.contains("per minute of the entire movie")
+                        || input.contains("per minutt av hele filmen"))
+            );
             let parts = chapters(input);
             assert_eq!(parts.len(), 10);
             assert!(
@@ -232,7 +279,11 @@ mod tests {
                 .filter_map(key_row)
                 .collect::<Vec<_>>();
             assert!(keys.len() >= 34);
-            assert!(keys.iter().any(|(key, _)| key.contains("⇧R")));
+            assert!(keys.iter().any(|(key, _)| key.contains(if cfg!(windows) {
+                "Shift+R"
+            } else {
+                "⇧R"
+            })));
             rows.push(keys.len());
         }
         assert_eq!(rows[0], rows[1]);

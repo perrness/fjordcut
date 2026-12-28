@@ -78,7 +78,7 @@ def run(exe):
                         "-c:v", "libx264", "-preset", "ultrafast", "scene.mp4"],
                        cwd=root, check=True, timeout=30)
         tool = "analyze_music"
-        for bad in [{}, dict(path="scene.mp4"), dict(path="pulse.wav", limit=0),
+        for bad in [{}, dict(path="scene.mp4", wait_ms=20000), dict(path="pulse.wav", limit=0),
                     dict(analysis_id=999), dict(path="pulse.wav", cancel=True),
                     dict(path="pulse.wav", wait_ms=20001), dict(path="pulse.wav", limit=121)]:
             reject(c, tool, **bad)
@@ -116,7 +116,14 @@ def run(exe):
         before = (root / project).read_bytes()
         scan = c.call("scan_footage", **p, interval_ms=3000, vision=False)
         sid = scan["scan_id"]
-        assert c.call("scan_status", scan_id=sid, wait_ms=20000, images=False)["status"] == "complete"
+        # Windows starts a decoder for each sample. One MCP wait can
+        # expire before all 80 samples are ready.
+        for _ in range(18):
+            status = c.call("scan_status", scan_id=sid, wait_ms=20000, images=False)
+            if status["status"] != "scanning":
+                break
+            print("Sampled", status["completed"], "of", status["expected"], flush=True)
+        assert status["status"] == "complete" and status["samples"] == scan["expected"], status
         plan = dict(**p, scan_id=sid, target_ms=108000, shot_ms=1500, dry_run=True, details=True)
         reject(c, "assemble_vlog", **plan, rhythm=dict(analysis_id=aid))
         long = c.call(tool, **p, media=3, limit=1, wait_ms=20000)
@@ -136,9 +143,9 @@ def run(exe):
         foreign = c.call(tool, project=other, revision=p["revision"], media=1, wait_ms=20000)
         reject(c, "assemble_vlog", **plan, rhythm=dict(analysis_id=foreign["analysis_id"]))
         reject(c, "assemble_vlog", **p, draft_id=draft["draft_id"])
-        library = c.call(tool, **p, media=2)
+        library = c.call(tool, **p, media=2, wait_ms=20000)
         assert library["beats_ms"] == list(range(130, 12000, 500))
-        info = c.call(tool, **p, sound_id=sound)
+        info = c.call(tool, **p, sound_id=sound, wait_ms=20000)
         assert info["timebase"] == "timeline" and info["at_ms"] == 2000
         assert info["in_ms"] == 400 and info["out_ms"] == 7650
         assert info["beats_ms"] == list(range(2230, 9250, 500)), info
@@ -165,7 +172,7 @@ def run(exe):
         undo = c.call("undo_redo", project=project, revision=saved["revision"])
         plan["revision"] = undo["revision"]
         reject(c, "assemble_vlog", **plan, rhythm=timing)
-        timing["analysis_id"] = c.call(tool, project=project, sound_id=sound)["analysis_id"]
+        timing["analysis_id"] = c.call(tool, project=project, sound_id=sound, wait_ms=20000)["analysis_id"]
         draft = c.call("assemble_vlog", **plan, rhythm=timing)
         shutil.copyfile(root / "long.wav", root / "pulse.wav")
         error = reject(c, "assemble_vlog", project=project, revision=undo["revision"], draft_id=draft["draft_id"])

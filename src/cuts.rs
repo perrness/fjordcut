@@ -110,6 +110,11 @@ impl Project {
                 right.offset_ms = (right.offset_ms + elapsed) % media.duration_ms;
             }
             if right.grade.is_some() {
+                #[cfg(windows)]
+                {
+                    right.layer_start = crate::media::windows::LayerTrim::capture(self, id)
+                        .and_then(|trim| trim.input_at(at));
+                }
                 right.offset_ms += elapsed;
             }
             right.duration_ms -= elapsed;
