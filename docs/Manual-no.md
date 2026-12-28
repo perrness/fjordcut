@@ -136,6 +136,8 @@ Trykk MCP og velg en mappe som inneholder både prosjektet og mediene. Følg opp
 
 Velg varighet, rytme og farger og kopier klippeoppdraget til klienten. Beskriv turen, hvilke scener som må være med, og hvilken stemning du vil ha. Be om en arbeidsversjon før større endringer og et bildeark før eksport.
 
+Vil du klippe til en låt, legg den på tidslinjen og merk den som Musikk før du kopierer oppdraget. Agenten kan bruke taktslag og endringer i energien fra akkurat den delen du har valgt. Har du lagt inn flere låter, si hvilken som skal styre rytmen.
+
 Agenten kan undersøke lokale stikkprøver, velge kapitler og bygge en redigerbar film. Stikkprøver kan overse et kort øyeblikk eller et viktig ord. Sjekk historien, stemmene og rytmen selv.
 
 ### Pek rett i bildet

@@ -41,7 +41,12 @@ fn init(s: &mut Server) -> Result<()> {
     assert_eq!(replies.len(), 3);
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 24);
+    let music = tools
+        .iter()
+        .find(|t| t["name"] == "analyze_music")
+        .expect("analyze_music");
+    assert_eq!(music["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools.len(), 25);
     for name in [
         "transcribe_timeline",
         "transcription_status",
@@ -109,5 +114,8 @@ fn root_confines_projects_and_media_including_symlinks() -> Result<()> {
     assert!(!other.path().join("no.fjord").exists());
     assert!(call(&mut s, "list_files", json!({"folder":".."}))["error"].is_string());
     assert!(call(&mut s, "inspect_media", json!({"path":"/etc/passwd"}))["error"].is_string());
+    for path in ["../song.wav", "alias/song.wav", "/tmp/song.wav"] {
+        assert!(call(&mut s, "analyze_music", json!({"path":path}))["error"].is_string());
+    }
     Ok(())
 }

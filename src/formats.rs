@@ -381,7 +381,7 @@ pub(crate) fn tempo(
     ])
     .arg(output);
     run(cmd, progress, |pipe| {
-        Scene::camera_pcm(src, pipe.as_raw_fd(), start, input_ms, progress)
+        Scene::source_pcm(src, pipe.as_raw_fd(), start, input_ms, progress)
     })?;
     Ok(())
 }

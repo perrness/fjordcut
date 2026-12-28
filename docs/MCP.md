@@ -35,6 +35,14 @@ Se [Codex MCP](https://developers.openai.com/codex/mcp/) og [Claude Code MCP](ht
 - Serveren kjører lokalt over stdio. Whisper Turbo behandler tale på Macen. KI-klienten kan dele tekst, filnavn, metadata, stillbilder og eventuelle lydutdrag med sin leverandør. Bruk en avgrenset prosjektmappe. Kun prosjekt- og mediefiler du har rett til å dele bør ligge der.
 - Filstier til verktøyene er relative til den valgte roten. Absolutte stier, foreldrekataloger og filsymlenker avvises. Prosjektet lagrer absolutte stier lokalt. Det er ingen full sikkerhetssandkasse rundt et lokalt program, så bruk betrodde prosjektmapper. Midlertidig konverterte medier lagres i appens lokale hurtigbuffer.
 
+## Klipp til en låt
+
+> Klipp videoene i Reise.fjord til låten på tidslinjen. Behold låtstart og volum. La de rolige bildene stå litt lenger, og spar utsikten fra toppen til musikken tar av. Vis meg et forslag før du endrer filmen.
+
+Legg låten på tidslinjen og merk den som **Musikk** i biblioteket. Når én slik låt er hørbar i tidsrommet du vil klippe, tar **Kopier klippeoppdrag** med ID-en til lydklippet. Har du flere låter, kan du skrive hvilken som skal styre klippingen. Du kan også be agenten bruke et kort lydklipp direkte.
+
+Med **analyze_music** måler Fjordcut taktslag og energi lokalt gjennom hele det valgte lydklippet. Agenten får tidskoder og forslag til overganger. Flytter eller trimmer du låten, må agenten hente en ny analyse. Be den sjekke viktige overganger med **audition**. Oppbygninger og dropp er anslag som kan bomme, særlig ved svak eller ujevn rytme.
+
 ## Tekst samtalene
 
 > Legg inn undertekster på de norske samtalene i Reise.fjord. Hopp over musikk. Behold titlene jeg har skrevet selv.
@@ -129,6 +137,7 @@ The server uses [MCP stdio](https://modelcontextprotocol.io/specification/2025-1
 | Tool | Arguments and behavior |
 | --- | --- |
 | inspect_media | Metadata for path. Pass times_ms to see frames. Optional waveform=true returns 256 audio peaks. tempo=true estimates a steady beat from the first 90 seconds, returning null for unclear material. |
+| analyze_music | Local analysis of a timeline sound or a whole recording. Returns beat times, relative energy, estimated changes and suggested cut points. Reuse a project analysis in assemble_vlog with rhythm.analysis_id. |
 | scan_footage | One background scan of ordered media_ids or all videos. Default interval_ms is at least 15000. Set 250–86400000 for custom spacing, up to 3600 samples. Set vision=false to skip subject labels. Starting a scan replaces the last completed scan and draft. |
 | scan_status | Use scan_id. Optional wait_ms up to 20000. overview=true spreads selections across the zero-based range [offset,end). Use subjects for matches to any of the reported tags. Use offset without overview or subjects for consecutive samples. Limit 1–20. images=false returns text. details=true adds exact source windows and scores. |
 | cancel_scan | Stop a scan by scan_id. Scans and drafts live in the current server session. |
@@ -178,6 +187,21 @@ A reply marks a thread answered. A new editor message reopens it. Use resolve wi
 ### Audition a local song
 
 Pass a song to audition without changing the cut. Use an imported audio media ID, volume in 0–1, in_ms within the song, and at_ms in the movie. Optional duration_ms must fit the available music and video. Use replace_id instead of at_ms to replace one music item and preserve its start and fades. For the same source, omitting in_ms keeps the current trim. Pass in_ms=0 to start the song over. A different song starts at zero by default. Omit song for the original mix. The default returns only levels. Values are dBFS or null for digital silence. Use audio=true sparingly for a 48 kHz stereo WAV excerpt. Commit the exact same song object with edit_timeline and op=soundtrack. No streaming service or online account is involved.
+
+### Cut to music
+
+Find the right occurrence with `get_project(track="sounds")` and match its media ID to `list_library`. Pass the sound's timeline ID as `sound_id`. For example, if sound 8 is in revision 7, the analysis returns ID 2 and a completed footage scan has ID 1, use the following calls in the same session.
+
+~~~json
+{"name":"analyze_music","arguments":{"project":"Reise.fjord","revision":7,"sound_id":8,"wait_ms":20000}}
+{"name":"assemble_vlog","arguments":{"project":"Reise.fjord","revision":7,"scan_id":1,"target_ms":30000,"shot_ms":3000,"rhythm":{"analysis_id":2},"dry_run":true,"details":true}}
+~~~
+
+- Wait for `status="complete"`. If the status is `analyzing`, call `analyze_music` again with just `analysis_id` and `wait_ms` (default 2000, maximum 20000). Use `cancel=true` with the ID to stop. Starting another analysis replaces the previous result, including the timing needed to apply a draft. A new project revision needs a fresh analysis and draft. If a recording has been replaced since import, restore the original or import the replacement under a new name.
+- With `project` and `sound_id`, analysis covers the sound's trimmed source range before mix levels and fades. Times are absolute on the timeline. A beat at source 1130 ms with `in_ms=400` and `at_ms=2000` lands at 2730 ms. With `project` and `media`, the whole recording starts at zero. Supply a standalone relative `path` for inspection only. Analysis returns text and leaves the project untouched.
+- The first response covers up to 60 seconds and includes up to eight `highlights` from the whole selection. Call `analyze_music` with the ID and `offset=next_offset` for more. Offset and limit count whole seconds from the analyzed start, with limit 1–120. Each page covers [from_ms, to_ms). The last energy interval may be shorter than a second.
+- `beats_ms` lists locally detected beats at 10 ms resolution. The median beat interval gives a rough `bpm`, or null for insufficient evidence. Use `energy` (one value per second, 0–100 relative to the loudest second) and `events` (build_up, drop, break, transition) to plan chapters and choose `shot_ms`. These are signal-based estimates. A change of energy alone cannot identify a chorus. `cut_points_ms` suggests a smaller set of accents and changes.
+- `rhythm.analysis_id` uses the entire analysis, including unrequested pages. The planner favors nearby transitions and then beats within the music placement. It retains normal pacing where neither fits. Check `music.aligned_cuts` in the result. Section lengths, available footage and the requested total still take priority. Omit `picks`, `bpm` and `beat_offset_ms` with this mode. Applying the draft edits video and retains existing sound placements. Add library-only music separately.
 
 ### Timing and selection
 

@@ -20,7 +20,7 @@ async def run(binary, root):
             assert info.serverInfo.name=="fjordcut"
             tools = (await session.list_tools()).tools
             schemas={tool.name:tool.inputSchema for tool in tools}
-            assert len(schemas)==24
+            assert len(schemas)==25
             for schema in schemas.values():
                 Draft202012Validator.check_schema(schema)
 
@@ -108,12 +108,17 @@ async def run(binary, root):
             beat=(await call("inspect_media",path="pulse.wav",tempo=True))["tempo"]
             assert beat["bpm"]==120 and abs(beat["beat_offset_ms"]-130)<=10 and beat["alignment"]>0.94,beat
             assert (await call("inspect_media",path="music.wav",tempo=True))["tempo"] is None
+            analysis=await call("analyze_music",project=project,revision=4,media=2,wait_ms=20000)
+            assert analysis["status"]=="complete" and analysis["beats_ms"]==[] and analysis["bpm"] is None
+            assert (await call("analyze_music",analysis_id=analysis["analysis_id"],limit=2))["next_offset"]==2
             print("Pass: click track, 120 BPM, first beat at",beat["beat_offset_ms"],"ms")
             study=await call("scan_footage",project=project,revision=4,interval_ms=500)
             sid=study["scan_id"]
             overview=await call("scan_status",scan_id=sid,wait_ms=15000,overview=True)
             assert len(overview["rows"])==4
             params=dict(project=project,revision=4,scan_id=sid,target_ms=700,dry_run=True)
+            quiet=await call("assemble_vlog",**params,rhythm=dict(analysis_id=analysis["analysis_id"]))
+            assert quiet["music"]["aligned_cuts"]==0
             directed=await call("assemble_vlog", **params,picks=[1,dict(sample_id=3,focus_ms=1040,duration_ms=250)])
             assert directed["would_replace"]==2
             proposal=await call("assemble_vlog",**params,sections=[dict(first=3,duration_ms=300),

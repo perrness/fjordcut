@@ -95,8 +95,8 @@ def verify(path, size, ten_bit):
 def run(executable, root, output_dir):
     project = str(output_dir / "Reise.fjord")
     with Client(executable, root) as c:
-        assert len(c.tools) == len(set(c.tools)) == 24, c.tools
-        assert {"transcribe_timeline", "transcription_status", "add_subtitles",
+        assert len(c.tools) == len(set(c.tools)) == 25, c.tools
+        assert {"analyze_music", "transcribe_timeline", "transcription_status", "add_subtitles",
                 "cancel_transcription"} <= set(c.tools), c.tools
         source = "Pocket 4K.mp4"
         assert c.call("inspect_media", path=source, times_ms=[200, 1200])["width"] == 3840

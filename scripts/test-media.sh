@@ -32,6 +32,7 @@ python3 tests/workflow.py "$bin" "$dir" out
 python3 tests/layers.py "$bin" "$dir"
 python3 tests/feedback.py "$bin" "$dir"
 python3 tests/audition.py "$bin" "$dir"
+python3 tests/music.py "$bin"
 if [[ "${SPEECH_TEST:-0}" = 1 ]]; then
     if [[ -z "${FJORDCUT_BUNDLE:-}" ]]; then scripts/build-speech.sh; fi
     python3 tests/subtitles.py "$bin" "$dir"

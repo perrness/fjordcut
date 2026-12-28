@@ -59,6 +59,8 @@ You can also ask a [connected agent](docs/MCP.md#tekst-samtalene) to “Add subt
 
 Press **U** to audition a local track. Choose where the song should start and set its volume. **A** plays the current mix and **B** previews the proposed change. Press **Enter** to apply or **Esc** to cancel. Import audio you have permission to use. The YouTube export preset saves a local file and does not connect to a music catalog.
 
+To [cut to music](docs/MCP.md#cut-to-music), put the song on the timeline and ask your connected agent to follow it. Fjordcut analyzes the selected audio locally and suggests beats, build-ups and changes in energy. The timing follows the song's trim and position.
+
 ## Color grading and DJI footage
 
 ![Color wheels for Lift, Gamma, Gain and Offset alongside the waveform and vectorscope](docs/grading.png)

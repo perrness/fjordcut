@@ -27,7 +27,7 @@ unsafe extern "C" {
     fn fc_begin_activity(render: bool) -> *mut c_void;
     fn fc_end_activity(token: *mut c_void);
     fn fc_excerpt(scene: *mut c_void, fd: i32, start: Ms, duration: Ms) -> *mut c_char;
-    fn fc_camera_pcm(
+    fn fc_source_pcm(
         file: *const c_char,
         fd: i32,
         start: Ms,
@@ -140,6 +140,10 @@ fn resolved(m: &Media) -> Result<PathBuf> {
 }
 
 pub fn probe(path: &Path) -> Result<Media> {
+    probe_with_progress(path, None)
+}
+
+pub(crate) fn probe_with_progress(path: &Path, progress: Option<&Progress>) -> Result<Media> {
     let path = path.canonicalize().with_context(|| {
         crate::language::translated!("Fant ikke {}", "Could not find {}", path.display())
     })?;
@@ -165,7 +169,8 @@ pub fn probe(path: &Path) -> Result<Media> {
         match native_probe(&path, false) {
             Ok(data) => data,
             Err(e) => {
-                let prepared = formats::prepare(&path).with_context(|| format!("{e}"))?;
+                let prepared = formats::prepare_with_progress(&path, progress)
+                    .with_context(|| format!("{e}"))?;
                 let mut data = native_probe(&prepared, false)?;
                 data["prepared"] = json!(true);
                 data
@@ -258,6 +263,44 @@ pub fn waveform(m: &Media) -> Result<Vec<f32>> {
 
 pub(crate) fn envelope(m: &Media) -> Result<Vec<f32>> {
     audio_profile(m, true)
+}
+
+/// Stream the source at the same 48 kHz stereo s16le clock as the editor.
+/// The pipe bounds memory even for a long track. Closing the reader early
+/// also releases a blocked writer on cancellation or a failed analysis.
+pub(crate) fn read_audio<T>(
+    m: &Media,
+    range: Range<Ms>,
+    progress: &Progress,
+    consume: impl FnOnce(std::io::PipeReader) -> Result<T>,
+) -> Result<T> {
+    use std::{io::pipe, os::fd::AsRawFd, thread};
+    ensure!(
+        m.has_audio && range.start >= 0 && !range.is_empty() && range.end <= m.duration_ms,
+        "Invalid audio range"
+    );
+    let path = if m.prepared {
+        formats::prepare_with_progress(&m.path, Some(progress))?
+    } else {
+        m.path.clone()
+    };
+    let (reader, writer) = pipe()?;
+    thread::scope(|scope| {
+        let decode = thread::Builder::new().spawn_scoped(scope, move || {
+            Scene::source_pcm(
+                &path,
+                writer.as_raw_fd(),
+                range.start,
+                range.end - range.start,
+                progress,
+            )
+        })?;
+        let result = consume(reader);
+        decode
+            .join()
+            .map_err(|_| anyhow::anyhow!("Audio decoder stopped"))??;
+        result
+    })
 }
 
 fn audio_profile(m: &Media, rhythm: bool) -> Result<Vec<f32>> {
@@ -609,7 +652,7 @@ impl Scene {
         unsafe { answer(fc_excerpt(self.handle.as_ptr(), fd, start, duration)) }
     }
 
-    pub(crate) fn camera_pcm(
+    pub(crate) fn source_pcm(
         src: &Path,
         fd: i32,
         start: Ms,
@@ -620,7 +663,7 @@ impl Scene {
         let span = Span(progress, 0., 0.);
         let ctx = std::ptr::from_ref(&span).cast_mut().cast::<c_void>();
         unsafe {
-            answer(fc_camera_pcm(
+            answer(fc_source_pcm(
                 input.as_ptr(),
                 fd,
                 start,

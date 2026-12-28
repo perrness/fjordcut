@@ -136,6 +136,8 @@ Click MCP and choose a folder containing both the project and its media. Follow 
 
 Choose duration, pacing and colors and copy the editing brief to your client. Describe the trip, essential scenes and atmosphere. Ask for a named version before major changes and a contact sheet before export.
 
+To cut to a song, put it on the timeline and mark it as Music before copying the brief. The agent can use beats and energy changes from the part you selected. If you added several songs, say which one should set the pace.
+
 Your agent can inspect local samples, choose chapters and build an editable movie. Sampling can miss brief moments or important words. Review the story, dialogue and rhythm yourself.
 
 ### Point at the picture

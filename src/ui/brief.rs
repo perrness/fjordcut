@@ -4,7 +4,7 @@ use super::{Editor, style::*};
 use crate::{
     color::Look,
     language::{tr, translated},
-    model::{Kind, Ms},
+    model::{Kind, Ms, Project},
 };
 use eframe::egui::{ComboBox, Context, RichText, Ui};
 use egui_phosphor::regular as i;
@@ -36,7 +36,8 @@ fn length(ms: Ms) -> String {
     }
 }
 impl Brief {
-    fn prompt(&self, project: &Path, goal: Ms) -> String {
+    fn prompt(&self, project: &Path, p: &Project) -> String {
+        let goal = self.target;
         let project = serde_json::json!(project.to_string_lossy());
         let duration = length(goal);
         let shot = self.shot.min((goal / 3).max(1));
@@ -53,14 +54,53 @@ impl Brief {
         } else {
             ""
         };
-        translated!(
+        let mut message = translated!(
             "Bruk Fjordcut MCP på {project}. Lag en redigerbar reisevlogg til YouTube på {duration} (target_ms={goal}, shot_ms={shot}, {grade}). {palette} Velg en sterk åpning, varier tempoet og avslutt rolig. Start med get_project(limit=0), scan_footage og scan_status(overview=true, wait_ms=20000). Se nærmere på utvalgte motiver. Gi kapitlene navn med sections[].label i assemble_vlog(dry_run=true, storyboard=8). Lagre en versjon med project_versions(action=save) før du erstatter et eksisterende videospor. Bruk draft_id i originalprosjektet. Bruk bare kamera-LUT som passer kilden. Sjekk klippene med preview_timeline(review_from=0), følg next_offset og vis et bildeark før eksport. Vent på en runde med tilbakemeldinger i appen med get_feedback(wait_ms=45000). Svar og gjør justeringene samlet med edit_timeline og op=reply. Vent på godkjenning før eksport.",
             "Use Fjordcut MCP on {project}. Cut a {duration} editable travel vlog for YouTube (target_ms={goal}, shot_ms={shot}, {grade}). {palette} Open with a strong hook, vary the pace and close on a quiet moment. Start with get_project(limit=0), scan_footage and scan_status(overview=true, wait_ms=20000). Inspect selected subjects. Name chapters with sections[].label in assemble_vlog(dry_run=true, storyboard=8). Use project_versions(action=save) before replacing existing video. Apply the draft_id on the original project. Only use a camera LUT matching the source. Check shots with preview_timeline(review_from=0), follow next_offset and show a contact sheet. Wait for in-app feedback with get_feedback(wait_ms=45000). Batch adjustments and op=reply in one edit_timeline call. Wait for approval before export."
-        )
+        );
+        let mut songs = p
+            .sounds
+            .iter()
+            .filter(|s| s.volume > 0. && s.at_ms < goal && p.media(s.media).is_ok_and(|m| m.music));
+        if let Some(song) = songs.next() {
+            if songs.next().is_some() {
+                message.push_str(tr(
+                    " Det er flere musikkklipp. Avklar hvilket som skal styre rytmen før du bruker analyze_music.",
+                    " There are several music clips. Confirm which one should set the pace before using analyze_music.",
+                ));
+            } else {
+                let id = song.id;
+                message.push_str(&translated!(
+                    " Behold musikksporet. Kjør analyze_music med sound_id={id} før grovklippen. Bruk energien og overgangene til å planlegge kapitlene og send rhythm.analysis_id til assemble_vlog for å klippe på takten.",
+                    " Keep the music in place. Run analyze_music with sound_id={id} before the rough cut. Plan chapters around its energy and transitions and pass rhythm.analysis_id to assemble_vlog to cut on the beat."
+                ));
+            }
+        }
+        message
     }
 }
 
 impl Editor {
+    fn brief_for_copy(&mut self, project: &Path, available: Ms) -> anyhow::Result<String> {
+        self.save()?;
+        // The editor defers external changes while this dialog is open.
+        anyhow::ensure!(
+            self.inode() == self.saved_inode && self.saved_inode != 0,
+            tr(
+                "Prosjektet er endret. Åpne det på nytt.",
+                "Project changed. Reopen it."
+            )
+        );
+        let mut message = self.brief.prompt(project, &self.p);
+        if available == 0 {
+            message.push_str(tr(
+                " Biblioteket har ingen videoer ennå. Avklar hvilke opptak som skal importeres først.",
+                " The library has no videos yet. Establish which footage to import first.",
+            ));
+        }
+        Ok(message)
+    }
+
     pub(super) fn edit_brief(&mut self, ui: &mut Ui, ctx: &Context, project: &Path) {
         let brief = &mut self.brief;
         let available = self
@@ -176,15 +216,12 @@ impl Editor {
             tr("Kopier klippeoppdrag", "Copy edit brief"),
             Btn::Primary,
         ) {
-            let mut message = brief.prompt(project, brief.target);
-            if available == 0 {
-                message.push_str(tr(
-                    " Biblioteket er tomt. Avklar hvilke opptak som skal importeres først.",
-                    " The library is empty. Establish which footage to import first.",
-                ));
-            }
-            ctx.copy_text(message);
-            self.notify(tr("Klippeoppdraget er kopiert", "Edit brief copied"));
+            self.perform(|s| {
+                let message = s.brief_for_copy(project, available)?;
+                ctx.copy_text(message);
+                s.notify(tr("Klippeoppdraget er kopiert", "Edit brief copied"));
+                Ok(())
+            });
         }
     }
 }
@@ -192,13 +229,46 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rough_cut_uses_the_audible_timeline_song_only() -> anyhow::Result<()> {
+        let mut p = Project::new("Music");
+        let path = Path::new("Trip.fjord");
+        let mut brief = Brief::default();
+        let media = p.import(crate::model::Media {
+            id: 0,
+            path: "/tmp/song.wav".into(),
+            kind: Kind::Audio,
+            duration_ms: 12000,
+            width: 0,
+            height: 0,
+            fps: 0.,
+            has_audio: true,
+            music: false,
+            prepared: false,
+            sample: None,
+        });
+        let id = p.add_sound(media, 2000, 400, None)?;
+        assert!(!brief.prompt(path, &p).contains("analyze_music"));
+        p.classify(media, true)?;
+        p.add_sound(media, 0, 0, None)?;
+        assert!(!brief.prompt(path, &p).contains("sound_id="));
+        p.sounds[1].volume = 0.;
+        let message = brief.prompt(path, &p);
+        assert!(message.contains(&format!("sound_id={id}")));
+        assert!(message.contains("analyze_music") && message.contains("rhythm.analysis_id"));
+        brief.target = 2000;
+        assert!(!brief.prompt(path, &p).contains("analyze_music"));
+        Ok(())
+    }
+
     #[test]
     fn compact_brief_reuses_the_saved_grade_and_project() {
         let b = Brief {
             preset: Some("Oslo".into()),
             ..Default::default()
         };
-        let message = b.prompt(Path::new("Norge/My film.fjord"), 1200000);
+        let message = b.prompt(Path::new("Norge/My film.fjord"), &Project::new("Film"));
         for expected in [
             "Norge/My film.fjord",
             "target_ms=1200000",

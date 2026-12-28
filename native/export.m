@@ -229,17 +229,18 @@ static BOOL WriteSamples(int fd, CMSampleBufferRef sample, int64_t *cursor, int6
     return WriteBuffer(fd,data.bytes,bytes);
 }
 
-// Read camera audio at the original rate, relative to the picture track.
+// Read source audio at the original rate, relative to the picture track
+// for camera recordings or the audio track for a standalone song.
 // The offline mixer can block indefinitely when draining a scaled track,
 // even for an audio-only export. Preserve leading/trailing and internal gaps.
-char *fc_camera_pcm(const char *file, int fd, int64_t input, int64_t length,
+char *fc_source_pcm(const char *file, int fd, int64_t input, int64_t length,
                     FCProgress progress, void *ctx) {
     @autoreleasepool { @try {
         AVURLAsset *asset = Asset(String(file));
         AVAssetTrack *track = [asset tracksWithMediaType:AVMediaTypeAudio].firstObject;
         AVAssetTrack *picture = [asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
-        if (!track || !picture) return Failure(FCText("Kameralyd mangler","Missing camera audio"));
-        CMTime start = CMTimeAdd(picture.timeRange.start,Time(input));
+        if (!track) return Failure(FCText("Lydspor mangler","Missing audio track"));
+        CMTime start = CMTimeAdd((picture ?: track).timeRange.start,Time(input));
         int64_t cursor = CMTimeConvertScale(start,48000,kCMTimeRoundingMethod_RoundHalfAwayFromZero).value;
         int64_t total = cursor + length*48;
         CMTimeRange region = CMTimeRangeGetIntersection(track.timeRange,CMTimeRangeMake(start,Time(length)));
@@ -250,7 +251,7 @@ char *fc_camera_pcm(const char *file, int fd, int64_t input, int64_t length,
             reader.timeRange = region;
             AVAssetReaderTrackOutput *out = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:track
                 outputSettings:AudioPCM()];
-            if (![reader canAddOutput:out]) return Failure(FCText("Kan ikke lese kameralyden","Cannot read camera audio"));
+            if (![reader canAddOutput:out]) return Failure(FCText("Kan ikke lese lyden","Cannot read audio"));
             [reader addOutput:out];
             if (![reader startReading]) return Failure(Describe(reader.error));
             while (true) {

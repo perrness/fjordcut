@@ -64,7 +64,7 @@ struct Assemble {
     target_ms: Option<Ms>,
     /// Approximate average duration for automatic chronological selection. Default 8000.
     shot_ms: Option<Ms>,
-    /// Automatic timing varies by default. Add a bpm and optional beat_offset_ms for music.
+    /// Use analysis_id from analyze_music, or a fixed bpm and optional beat_offset_ms.
     rhythm: Option<Rhythm>,
     /// Optional ordered highlights chosen by the client. No duplicate sample IDs.
     picks: Option<Vec<Choice>>,
@@ -174,6 +174,11 @@ pub(super) fn catalog() -> Vec<Value> {
             "Source metadata. times_ms for up to 8 frames ([0] for stills), or 20 with view=sheet/stats. scopes=true adds color scopes to frames. waveform=true adds audio peaks. tempo=true estimates a beat grid from the first 90 s or null if unclear.",
             true,
         ),
+        tool::<super::music::Args>(
+            "analyze_music",
+            "Analyze a song locally. Use project with sound_id for timeline timing (trim and placement included), or media for timing from zero. A standalone path is inspection only. Returns beats, relative energy 0–100, estimated build-ups, drops, breaks, transitions and suggested cuts. If analyzing, repeat with analysis_id and wait_ms=20000. Page by next_offset. Use rhythm.analysis_id in assemble_vlog on the same revision. One analysis per session.",
+            true,
+        ),
         tool::<Create>(
             "create_project",
             "New .fjord file. Defaults to landscape, 30000 fps_milli. Use from_project and revision to fork an existing edit.",
@@ -221,7 +226,7 @@ pub(super) fn catalog() -> Vec<Value> {
         ),
         tool::<Assemble>(
             "assemble_vlog",
-            "Editable cut in one undo step. Supply scan_id and target_ms. Ordered picks override automatic ranking by exposure, detail and variety. Preview with dry_run, then reuse draft_id. Existing video requires replace_video.",
+            "Editable cut in one undo step. Supply scan_id and target_ms. Use rhythm.analysis_id for music-aware cuts. Ordered picks override automatic ranking and timing. Preview with dry_run, then reuse draft_id. Existing video requires replace_video.",
             false,
         ),
         tool::<Batch>(
@@ -519,6 +524,10 @@ impl Server {
             "prefer applies to automatic selection"
         );
         let frames = scan.candidates(&p, args.prefer.as_deref())?;
+        let analysis_id = args.rhythm.as_ref().and_then(|r| r.analysis_id);
+        if let (Some(id), Some(rhythm)) = (analysis_id, &mut args.rhythm) {
+            rhythm.music = Some(self.music_timing(id, &scan.project, args.revision)?);
+        }
         let labels: Vec<_> = args
             .sections
             .iter()
@@ -601,6 +610,9 @@ impl Server {
         }
         p.validate()?;
         let mut result = json!({"revision":args.revision,"duration_ms":p.duration(),"clip_count":plan.len(),"sections":sections});
+        if let Some(id) = analysis_id {
+            result["music"] = json!({"analysis_id":id, "aligned_cuts":story.music_matches});
+        }
         if args.details.unwrap_or(false) {
             result["shots"] = json!(plan);
             result["grade"] = super::wire(&grade)?;
@@ -651,6 +663,7 @@ impl Server {
                         .collect::<Vec<_>>(),
                 )
             }
+            "analyze_music" => text(self.analyze_music(serde_json::from_value(args)?)?),
             "inspect_media" => {
                 let Inspect {
                     path,

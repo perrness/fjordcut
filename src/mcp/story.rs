@@ -4,7 +4,7 @@ use crate::model::{DAY, Id, Ms};
 use anyhow::{Result, bail, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 #[derive(Deserialize, JsonSchema, Clone, Copy)]
 #[serde(deny_unknown_fields)]
@@ -178,6 +178,7 @@ pub(super) struct Section {
 pub(super) struct Story {
     pub shots: Vec<Shot>,
     pub counts: Vec<usize>,
+    pub music_matches: usize,
 }
 
 #[derive(Deserialize, JsonSchema, Default)]
@@ -186,10 +187,18 @@ pub(super) struct Rhythm {
     pub varied: Option<bool>,
     pub bpm: Option<f64>,
     pub beat_offset_ms: Option<Ms>,
+    /// A completed project analysis from analyze_music. Omit bpm and beat_offset_ms.
+    pub analysis_id: Option<u64>,
+    #[serde(skip)]
+    pub music: Option<Arc<super::music::Analysis>>,
 }
 
 impl Rhythm {
     fn validate(&self) -> Result<()> {
+        ensure!(
+            self.analysis_id.is_none() || self.bpm.is_none() && self.beat_offset_ms.is_none(),
+            "Use analysis_id or a fixed bpm, not both"
+        );
         if let Some(bpm) = self.bpm {
             ensure!(
                 (30.0..=300.).contains(&bpm),
@@ -208,7 +217,14 @@ impl Rhythm {
     /// Shift adjacent boundaries instead of moving the entire downstream
     /// timeline. Never overshoot the source, shorten a shot by more than
     /// half or alter the requested section duration.
-    fn pace(&self, shots: &mut [Shot], samples: &[Candidate], start: Ms, keep: &HashSet<usize>) {
+    fn pace(
+        &self,
+        shots: &mut [Shot],
+        samples: &[Candidate],
+        start: Ms,
+        keep: &HashSet<usize>,
+    ) -> usize {
+        let mut matches = 0;
         let length = |s: &Shot| s.out_ms - s.in_ms;
         let bounds = |s: &Shot| samples[s.sample_id - 1];
         let recenter = |s: &mut Shot, len: Ms| {
@@ -247,7 +263,14 @@ impl Rhythm {
             let low = (-width / 4).max(next_len - b.duration());
             let high = (width / 4).min(a.duration() - length(current));
             let mut shift = movement.clamp(low, high);
-            if let Some(bpm) = self.bpm {
+            if let Some(music) = &self.music {
+                if let Some(at) =
+                    music.snap(boundary, boundary + shift, boundary + low, boundary + high)
+                {
+                    shift = at - boundary;
+                    matches += 1;
+                }
+            } else if let Some(bpm) = self.bpm {
                 let period = 60000. / bpm;
                 let origin = self.beat_offset_ms.unwrap_or(0);
                 let beat = (((boundary + shift - origin) as f64 / period).round() * period).round()
@@ -261,6 +284,7 @@ impl Rhythm {
             recenter(next, next_len - shift);
             previous = shift;
         }
+        matches
     }
 }
 
@@ -297,6 +321,7 @@ pub(super) fn story(
         return Ok(Story {
             counts: vec![shots.len()],
             shots,
+            music_matches: 0,
         });
     }
     let rhythm = rhythm.unwrap_or_default();
@@ -349,6 +374,7 @@ pub(super) fn story(
     }
     let mut shots = Vec::new();
     let mut counts = Vec::new();
+    let mut music_matches = 0;
     for (i, s) in sections.into_iter().enumerate() {
         let number = i + 1;
         let last = s.last.unwrap_or(s.first);
@@ -387,13 +413,17 @@ pub(super) fn story(
         let selected = auto(&available, s.duration_ms, pace, &keep);
         let mut segment = plan(samples, s.duration_ms, pace, Some(selected))
             .map_err(|err| anyhow::anyhow!("Section {number}: {err}"))?;
-        rhythm.pace(&mut segment, samples, at, &keep);
+        music_matches += rhythm.pace(&mut segment, samples, at, &keep);
         at += s.duration_ms;
         reserved.extend(segment.iter().map(|s| s.sample_id));
         counts.push(segment.len());
         shots.extend(segment);
     }
-    Ok(Story { shots, counts })
+    Ok(Story {
+        shots,
+        counts,
+        music_matches,
+    })
 }
 
 #[cfg(test)]
@@ -476,7 +506,7 @@ mod tests {
         let rhythm = Rhythm {
             bpm: Some(120.),
             beat_offset_ms: Some(137),
-            varied: None,
+            ..Default::default()
         };
         let cut = story(&frames, 200000, 8000, None, None, None, Some(rhythm))?;
         let mut total = 0;
@@ -502,7 +532,7 @@ mod tests {
             let rhythm = Rhythm {
                 bpm: Some(88.5),
                 beat_offset_ms: Some(-83),
-                varied: None,
+                ..Default::default()
             };
             let timeline = story(&frames, target, 700, None, None, None, Some(rhythm))?.shots;
             assert_eq!(
