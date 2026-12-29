@@ -11,6 +11,25 @@ from feedback import background
 from workflow import Client
 
 
+def check_host_streams(node, server, state):
+    # Claude's embedded Node supplies JS streams, not the host's file descriptors.
+    # Keep the worker's input open until we get a reply through its output.
+    host = """
+        const { Worker } = require("node:worker_threads");
+        const worker = new Worker(process.argv[1], { stdin: true, stdout: true });
+        worker.stdout.pipe(process.stdout);
+        worker.stdout.once("data", () => worker.stdin.end());
+        worker.stdin.write(process.argv[2] + "\\n");
+    """
+    request = dict(jsonrpc="2.0", id=0, method="initialize", params=dict(protocolVersion="2025-11-25"))
+    result = subprocess.run([node, "-e", host, str(server), json.dumps(request)],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
+                            env=dict(os.environ, FJORDCUT_STATE_DIR=str(state)), check=True)
+    assert result.stdout, "No initialize response through the host's Node streams"
+    reply = json.loads(result.stdout)
+    assert reply["id"] == 0 and reply["result"]["serverInfo"]["name"] == "fjordcut"
+
+
 class Extension(Client):
     def __init__(self, exe, state):
         package = state/"extensions/Fjordcut.mcpb"
@@ -18,11 +37,12 @@ class Extension(Client):
             entry = json.loads(bundle.read("manifest.json"))["server"]
             assert Path(json.loads(bundle.read("server/fjordcut.json"))) == exe
             assert entry["mcp_config"] == dict(command="node", args=["${__dirname}/server/index.js"])
-            server = bundle.extract(entry["entry_point"], state)
-            bundle.extract("server/fjordcut.json", state)
-        node = shutil.which("node")
-        command = [node, server] if node else [exe, "mcp", "--desktop"]
-        if not node:
+            installed = state/"Claude/Claude Extensions/local.mcpb.fjordcut.fjordcut"
+            bundle.extractall(installed)
+            self.server = installed/entry["entry_point"]
+        self.node = shutil.which("node")
+        command = [self.node, self.server] if self.node else [exe, "mcp", "--desktop"]
+        if not self.node:
             print("No Node installed, testing the desktop server without the launcher.")
         self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True, env=dict(os.environ, FJORDCUT_STATE_DIR=str(state)))
@@ -54,10 +74,11 @@ def check_extension(exe, root, folder, client, env):
                 assert gui.poll() is None and time.monotonic() < deadline, name
                 time.sleep(0.05)
 
-        wait("sharing")
+        wait(state.relative_to(folder)/"extensions/Fjordcut.mcpb")
         for directory in [folder, movies]:
             assert not (directory/".codex").exists() and not (directory/".mcp.json").exists()
         with Extension(exe, state) as claude:
+            wait("sharing")
             shared = claude.call("get_shared_project")
             assert shared["project"] == selected and str(folder) not in json.dumps(shared)
             movie = dict(project=selected, share_id=shared["share_id"])
@@ -113,8 +134,11 @@ def check_extension(exe, root, folder, client, env):
         assert gui.wait(timeout=10) == 0
         assert late["isError"] and all(p["type"] != "image" for p in late["content"]), \
             "Cached footage returned after an external edit"
+    # Claude can start the extension even when the editor is closed.
+    if claude.node:
+        check_host_streams(claude.node, claude.server, state)
     after = client.call("get_project", project=relative, limit=0)
     assert after["revision"] == 7 and after["clip_count"] == 1
     client.call("undo_redo", project=relative, revision=7)
     assert client.call("get_project", project=relative, limit=0)["clip_count"] == 0
-    print("Pass: ChatGPT setup, Claude bundle, sharing, edit, preview, revoke, folder sync, undo and Home.", flush=True)
+    print("Pass: ChatGPT setup, Claude install detection, sharing, edit, preview, revoke, folder sync, undo and Home.", flush=True)

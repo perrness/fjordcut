@@ -134,7 +134,13 @@ Trykk KI-assistent. For Claude Desktop må mediene ligge i samme mappe som den �
 
 ### Claude Desktop
 
-Trykk Installer og godkjenn utvidelsen i Claude Desktop. Hvis ingenting skjer, velg Vis Fjordcut.mcpb og åpne filen i Claude. Gjenta installasjonen hvis du flytter Fjordcut-appen.
+Trykk Installer og godkjenn Fjordcut i Claude Desktop. Hvis du ikke får opp installasjonen, følg veiledningen i panelet eller velg Vis hjelp. Åpne Innstillinger → Skrivebordsapp → Utvidelser i Claude. Velg Vis Fjordcut.mcpb i Fjordcut og dra filen til Utvidelser i Claude.
+
+På Windows kan du åpne Claude fra Start-menyen. Du trenger ikke finne Claude.exe. Hvis du heller vil bruke filvelgeren, velg Kopier filsti i Fjordcut. Under Utvidelser i Claude velger du Avanserte innstillinger → Installer utvidelse. Lim inn stien i Filnavn og godkjenn.
+
+Installert betyr at Fjordcut har funnet utvidelsen hos Claude. Trykk Administrer og velg Konfigurer ved Fjordcut i Claude. Under Lokale MCP-servere ser du om tjenesten kjører.
+
+Etter at du har flyttet Fjordcut eller fått en ny versjon av utvidelsen, kan det stå Oppdater utvidelsen. Velg i så fall den lenken og godkjenn i Claude. Hvis det står Installert uten en oppdateringslenke og Fjordcut mangler i listen i Claude, velg Administrer → Lag ny installasjonsfil i Fjordcut.
 
 Velg Del film i Fjordcut. Lukk panelet og spør Claude «Kan du lage en grovklipp på 45 sekunder av filmen jeg deler fra Fjordcut?» Utvidelsen kan lese og redigere den delte filmen med mediene i biblioteket. Import og eksport gjør du i Fjordcut. Velg Stopp deling når du er ferdig. Delingen stopper også når du lukker eller bytter film. Hvis en annen app erstatter eller overskriver filmfilen, må du åpne og dele den på nytt.
 

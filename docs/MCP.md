@@ -6,13 +6,15 @@ Du finner **KI-assistent** øverst i editoren og på startsiden.
 
 ## Claude Desktop
 
-1. Trykk **Installer** ved Claude Desktop. Godkjenn utvidelsen i Claude. Du trenger ikke Claude Code. Hvis installasjonen ikke åpnes, velg **Vis Fjordcut.mcpb** og følg [Claudes veiledning for lokale utvidelser](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop).
+1. Trykk **Installer** ved Claude Desktop. Godkjenn utvidelsen i Claude. Du trenger ikke Claude Code. Hvis du ikke får opp installasjonen, følg veiledningen i panelet eller velg **Vis hjelp**. Gå til **Innstillinger → Skrivebordsapp → Utvidelser** i Claude. Velg **Vis Fjordcut.mcpb** i Fjordcut og dra filen til Utvidelser. På Windows kan du også [kopiere filstien](Windows.md#optional-agent-connection) og bruke **Avanserte innstillinger → Installer utvidelse** i Claude.
 2. Legg originalene i samme mappe som filmfilen eller i undermapper. Velg **Del film**. Lukk panelet og spør Claude «Kan du lage en kort grovklipp av filmen jeg deler fra Fjordcut?» La Fjordcut være åpen. Claude kan lese og redigere filmen med importerte medier. Du importerer og eksporterer selv i Fjordcut.
 3. Trykk **Deler film** eller **Deler og lytter**, og velg **Stopp deling** når du er ferdig. Delingen avsluttes også når du bytter film, går tilbake til start eller lukker appen. Hvis en annen app erstatter eller overskriver prosjektfilen, må du åpne og dele den på nytt. Egne mappetilkoblinger til Codex og Claude Code styres separat.
 
 Når du deler en film, kan du også velge **Kopier lytteprompt** eller **Kopier klippeoppdrag** under **MCP-innstillinger** og lime inn teksten i Claude Desktop. Instruksen ber Claude sjekke at riktig film er delt før den fortsetter.
 
-Pakken er laget lokalt og er usignert. Installer bare pakken du nettopp laget i Fjordcut. Den inneholder stien til programmet på din maskin. Installer utvidelsen på nytt hvis du flytter appen. Klienten kan sende tekst, filnavn, bilder og lydutdrag til KI-tjenesten.
+**Installert** betyr at Fjordcut finner utvidelsen i Claude. Trykk **Administrer** og velg **Konfigurer** ved Fjordcut for å slå den av eller på. Sjekk tilkoblingen under **Lokale MCP-servere** på samme side. Se [Claudes veiledning for lokale utvidelser](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop).
+
+Pakken er laget lokalt og er usignert. Installer bare pakken du nettopp laget i Fjordcut. Den inneholder stien til programmet på din maskin. Velg **Oppdater utvidelsen** hvis du har flyttet Fjordcut eller utvidelsen må fornyes. Klienten kan sende tekst, filnavn, bilder og lydutdrag til KI-tjenesten.
 
 ## ChatGPT
 

@@ -1,7 +1,9 @@
 //! Project-scoped MCP setup and the explicit "run open comments" action.
+mod claude;
+
 use super::{Dialog, Editor, platform, style::*};
 use crate::{
-    agents::{Agent, Link, Run, extension, share::Share},
+    agents::{Agent, Link, Run, share::Share},
     feedback,
     language::{tr, translated},
     store::FileStamp,
@@ -21,7 +23,7 @@ pub(super) struct Panel {
     checked_share: Option<(Instant, FileStamp)>,
     pub(super) chatgpt: bool,
     pub(super) advanced: bool,
-    bundle: Option<PathBuf>,
+    claude: claude::Setup,
     refreshed: Option<Instant>,
     clients: Vec<Result<Link>>,
     pub run: Option<Run>,
@@ -133,24 +135,6 @@ impl Editor {
         Ok(())
     }
 
-    fn install_claude(&mut self) -> Result<()> {
-        let file = extension::create()?;
-        self.agents.bundle = Some(file.clone());
-        #[cfg(feature = "ui-test")]
-        if std::env::var_os("FJORDCUT_SMOKE_DIR").is_some() {
-            return Ok(());
-        }
-        if extension::open(&file) {
-            return Ok(());
-        }
-        platform::reveal(&file);
-        self.notify(tr(
-            "Åpne Fjordcut.mcpb i Claude Desktop for å installere utvidelsen.",
-            "Open Fjordcut.mcpb in Claude Desktop to install the extension.",
-        ));
-        Ok(())
-    }
-
     pub(super) fn stop_sharing(&mut self) {
         self.agents.share = None;
         self.agents.checked_share = None;
@@ -215,37 +199,12 @@ impl Editor {
         let row = ui.allocate_space(vec2(ui.available_width(), 48.)).1;
         ui.painter()
             .rect_filled(row, 8, if sharing { ACTIVE } else { RAISED });
-        text(
-            ui,
-            row.left_center() + vec2(14., 0.),
-            Align2::LEFT_CENTER,
-            "Claude Desktop",
-            bold(15.),
-            MAIN,
-        );
         let project = self.store.is_some();
         let outside = self.store.as_ref().is_some_and(|store| {
             let parent = store.path.parent().unwrap();
             self.p.media.iter().any(|m| !m.path.starts_with(parent))
         });
-        let install = inside(
-            row,
-            row.width() - if project { 265. } else { 139. },
-            7.,
-            122.,
-            34.,
-        );
-        if action(
-            ui,
-            install,
-            i::DOWNLOAD_SIMPLE,
-            tr("Installer", "Install"),
-            Btn::Quiet,
-        )
-        .clicked()
-        {
-            self.perform(Self::install_claude);
-        }
+        self.perform(|editor| editor.agents.claude.show(ui, row, project));
         let share = inside(row, row.width() - 139., 7., 132., 34.);
         if project
             && action(
@@ -273,25 +232,6 @@ impl Editor {
         {
             self.perform(Self::toggle_share);
         }
-        if !self.agents.sharing()
-            && let Some(file) = &self.agents.bundle
-        {
-            ui.horizontal_wrapped(|ui| {
-                caption(
-                    ui,
-                    tr(
-                        "Fullfør installasjonen i Claude Desktop.",
-                        "Finish installing in Claude Desktop.",
-                    ),
-                );
-                if ui
-                    .link(tr("Vis Fjordcut.mcpb", "Show Fjordcut.mcpb"))
-                    .clicked()
-                {
-                    platform::reveal(file);
-                }
-            });
-        }
         caption(
             ui,
             if self.agents.sharing() {
@@ -306,13 +246,13 @@ impl Editor {
                 )
             } else if project {
                 tr(
-                    "Installer utvidelsen én gang. Velg «Del film» for å la Claude lese og redigere filmen med opptakene i biblioteket.",
-                    "Install the extension once. Choose Share movie to let Claude read and edit this movie using its library.",
+                    "Velg «Del film» for å la Claude lese og redigere denne filmen med opptakene i biblioteket.",
+                    "Choose Share movie to let Claude read and edit this movie using its library.",
                 )
             } else {
                 tr(
-                    "Installer utvidelsen én gang. Åpne deretter en film og velg Del film.",
-                    "Install the extension once. Then open a movie and choose Share movie.",
+                    "Åpne en film og velg Del film.",
+                    "Open a movie and choose Share movie.",
                 )
             },
         );
@@ -349,11 +289,7 @@ impl Editor {
         }
         #[cfg(feature = "ui-test")]
         ui.ctx().data_mut(|d| {
-            for (key, rect) in [
-                ("install-claude", install),
-                ("share-movie", share),
-                ("chatgpt-setup", guide),
-            ] {
+            for (key, rect) in [("share-movie", share), ("chatgpt-setup", guide)] {
                 d.insert_temp(Id::new(key), rect);
             }
         });

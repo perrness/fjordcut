@@ -87,7 +87,7 @@ The project uses Rec.709 SDR. HEVC Main 10 offers 10-bit output. HDR mastering a
 
 In a [build from main](docs/Development.md#local-build), open **AI assistant** in the editor or on the welcome screen.
 
-- **Claude Desktop** — Click **Install** and approve the Fjordcut extension in Claude. Then click **Share movie** in Fjordcut, close the panel and ask Claude to edit your movie. Sharing ends when you stop it, close the movie or switch projects. Import and export in Fjordcut.
+- **Claude Desktop** — Click **Install** and approve the Fjordcut extension in Claude. If no prompt appears, follow the steps in the panel or click **Show help**. Once installed, **Manage** opens Claude’s Extensions page. Click **Share movie** in Fjordcut, close the panel and ask Claude to edit your movie. Sharing ends when you stop it, close the movie or switch projects. Import and export in Fjordcut.
 - **ChatGPT** — Click **Show setup** for instructions. Connect Codex to the project folder and open that same folder in a new local Codex chat in the ChatGPT desktop app. This gives Codex access to the whole folder.
 
 ### Use Codex or Claude Code with a project folder

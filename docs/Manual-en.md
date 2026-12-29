@@ -134,7 +134,13 @@ Click AI assistant. For Claude Desktop, keep media in the same folder as the ope
 
 ### Claude Desktop
 
-Click Install and approve the extension in Claude Desktop. If nothing happens, choose Show Fjordcut.mcpb and open the file in Claude. Reinstall the extension if you move the Fjordcut app.
+Click Install and approve Fjordcut in Claude Desktop. If no prompt appears, follow the steps in the panel or click Show help. In Claude, go to Settings → Desktop app and click Manage next to Extensions. Click Show Fjordcut.mcpb in Fjordcut and drag the file onto Extensions in Claude.
+
+On Windows, open Claude from the Start menu. You don't need to locate Claude.exe. If you prefer to use the file picker, choose Copy file path in Fjordcut. Under Extensions in Claude, choose Advanced settings → Install Extension. Paste the path into File name and approve the installation.
+
+Installed means Fjordcut found the extension in Claude. Click Manage and choose Configure next to Fjordcut in Claude. Check Local MCP servers to see whether the server is running.
+
+If you see Update extension after moving Fjordcut or getting a newer version, click it and approve the replacement in Claude. If Fjordcut shows Installed without an update link but is missing from Claude's list, choose Manage → Create new installation file in Fjordcut.
 
 Choose Share movie in Fjordcut. Close the panel and ask Claude “Can you make a 45-second rough cut of the movie I’m sharing from Fjordcut?” The extension can read and edit the shared movie using its library. Import and export in Fjordcut. Choose Stop sharing when you’re done. Closing or switching movies also stops sharing. If another app replaces or overwrites the movie file, reopen it and share it again.
 

@@ -71,7 +71,14 @@ impl Editor {
                 12 => {
                     assert!(state_folder().join("extensions/Fjordcut.mcpb").is_file());
                     assert!(!self.agents.sharing());
-                    self.test.input = 13;
+                    // The driver installs our bundle into a disposable Claude profile.
+                    // Keep the panel open until it notices, before sharing a movie.
+                    if ctx
+                        .data(|d| d.get_temp::<Rect>(egui::Id::new("manage-claude")))
+                        .is_some()
+                    {
+                        self.test.input = 13;
+                    }
                 }
                 16 => {
                     assert!(self.agents.sharing(), "{:?}", self.message);

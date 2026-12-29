@@ -61,7 +61,7 @@ Some sources require an initial, full-size conversion under ~/Library/Caches/Fjo
 
 Open **AI assistant** in a [build from main](Development.md#local-build).
 
-- **Claude Desktop** — Click **Install** and approve the Fjordcut extension in Claude. Then click **Share movie** in Fjordcut, close the panel and ask Claude to edit your movie. Sharing ends when you stop it, close the movie or switch projects. Import and export in Fjordcut.
+- **Claude Desktop** — Click **Install** and approve the Fjordcut extension in Claude. If no prompt appears, follow the steps in the panel or click **Show help**. Once installed, **Manage** opens Claude’s Extensions page. Click **Share movie** in Fjordcut, close the panel and ask Claude to edit your movie. Sharing ends when you stop it, close the movie or switch projects. Import and export in Fjordcut.
 - **ChatGPT** — Click **Show setup** for instructions. Connect Codex to the project folder and open that same folder in a new local Codex chat in the ChatGPT desktop app. This gives Codex access to the whole folder.
 
 For Codex or Claude Code, select **MCP settings**, choose the folder containing your project and media, then click **Connect** beside Codex or Claude Code. Open the same folder in a new local session and approve access when prompted. Choose duration, pacing and a color style in the app and use **Copy edit brief**. Edit the request before sending it to your client.

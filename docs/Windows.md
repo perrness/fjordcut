@@ -27,7 +27,17 @@ Projects live where you save them. Preferences and recent project information ar
 
 ### Optional agent connection
 
-Open **AI assistant** in a build from main. Choose **Install** for Claude Desktop and approve the local extension in Claude. If Windows has no default app for the file, use **Show Fjordcut.mcpb** and open it with Claude Desktop. Use **Share movie** to grant access to one open movie. Reinstall the extension if you move the portable Fjordcut folder. **Show setup** for ChatGPT explains how to connect the folder to Codex.
+Open **AI assistant** in a build from main. Choose **Install** for [Claude Desktop](https://claude.com/download) and approve the local extension in Claude. Fjordcut starts Claude Desktop directly without changing the default app for `.mcpb` files.
+
+If no prompt appears, follow the instructions in the panel or click **Show help**. Open **Extensions** in Claude and drag the file from **Show Fjordcut.mcpb** onto that page. To use the file picker instead, follow these steps.
+
+1. In Fjordcut, click **Copy file path**. In older builds, cancel **Open with** and use `%LOCALAPPDATA%\Fjordcut\extensions\Fjordcut.mcpb`.
+2. Open Claude from the Start menu. Under **Settings → Desktop app**, click **Manage** next to **Extensions**. Older versions use **Settings → Extensions**.
+3. Choose **Advanced settings → Install Extension**, paste the path into **File name** and approve the installation. See [Claude's extension guide](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop).
+
+When Fjordcut detects the installed extension, **Manage** opens Claude's Extensions page. Choose **Configure** next to Fjordcut there. Check **Local MCP servers** for connection errors. If you move the portable folder or the launcher changes, choose **Update extension** in Fjordcut and approve it in Claude. **Share movie** grants access to one open movie. **Show setup** for ChatGPT explains how to connect the folder to Codex.
+
+After switching Claude Desktop editions, check **Extensions** in your current app. If Fjordcut cannot tell which of several profiles is active, **Install** stays available. If Fjordcut shows **Installed** but is missing from Claude's list, choose **Update extension** if available. Otherwise, choose **Manage → Create new installation file** in Fjordcut and follow the manual steps above.
 
 For Codex or Claude Code, choose **AI assistant → MCP settings**, select the folder containing your project and media, then choose **Connect** for Codex or Claude Code. Open that folder in a new session of your client. Reconnect after moving the app or project. For **Process comments**, Fjordcut looks for a native `codex.exe` or `claude.exe` in local installation folders, including `%USERPROFILE%\.local\bin`. You can also use a connected MCP session to handle comments. See the [MCP guide](MCP.md) for project access and editing commands. In 0.1.6, copy the command from **MCP** and run it in PowerShell.
 
