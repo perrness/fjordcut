@@ -130,7 +130,7 @@ impl Editor {
                 29 if folder.join("share-before-home").exists() => {
                     self.choose_agent_folder(folder.parent().unwrap()).unwrap();
                     self.show_dialog(Dialog::Connect);
-                    self.test.input = 30;
+                    self.test.input = 40;
                 }
                 33 => {
                     assert!(self.agents.sharing());
@@ -580,31 +580,10 @@ impl Editor {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
     }
-
-    fn save_shot(ctx: &Context, path: &Path) -> bool {
-        if let Some(image) = ctx.input(|i| {
-            i.events.iter().find_map(|event| match event {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        }) {
-            let pixels: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
-            image::save_buffer(
-                path,
-                &pixels,
-                image.width() as u32,
-                image.height() as u32,
-                image::ColorType::Rgba8,
-            )
-            .unwrap();
-            return true;
-        }
-        false
-    }
 }
 
 unsafe extern "C" {
-    fn fc_choose_menu(verb: *const std::ffi::c_char) -> bool;
+    pub(super) fn fc_choose_menu(verb: *const std::ffi::c_char) -> bool;
     fn fc_test_frames() -> u64;
     fn fc_test_grades() -> u64;
     fn fc_test_seeks() -> u64;
@@ -869,6 +848,7 @@ impl Editor {
                 1..=3 | 5..=7 => "chatgpt-setup",
                 9..=11 => "install-claude",
                 13..=15 | 18..=20 | 23..=25 | 30..=32 => "share-movie",
+                40..=42 => "share-music",
                 35..=37 => {
                     pointer(135., 28., (step > 35).then_some(step == 36));
                     self.test.input += 1;
@@ -881,11 +861,11 @@ impl Editor {
             };
             let pos = r.center();
             pointer(pos.x, pos.y, None);
-            if matches!(step, 3 | 7 | 11 | 15 | 20 | 25 | 32) {
+            if matches!(step, 3 | 7 | 11 | 15 | 20 | 25 | 32 | 42) {
                 pointer(pos.x, pos.y, Some(true));
                 pointer(pos.x, pos.y, Some(false));
             }
-            self.test.input += 1;
+            self.test.input = if step == 42 { 30 } else { step + 1 };
             return;
         }
         if self.test.mode == "subtitles" {

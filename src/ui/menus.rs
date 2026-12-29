@@ -234,6 +234,13 @@ fn descriptors() -> serde_json::Value {
                     MOVIE,
                     0
                 ],
+                [
+                    tr("Finn musikk…", "Find Music…"),
+                    "find_music",
+                    "",
+                    PROJECT,
+                    0
+                ],
                 [tr("Prøv musikk…", "Audition Music…"), "music", "", MOVIE, 0]
             ]
         ],
@@ -495,6 +502,7 @@ impl Editor {
             "loop" => key(Key::P, Modifiers::SHIFT),
             "search" => key(Key::F, cmd),
             "music" => key(Key::U, none),
+            "find_music" => self.perform(Self::open_catalog),
             "viewer" => key(Key::F, none),
             "settings" => self.show_dialog(Dialog::Project),
             "connect" => self.show_dialog(Dialog::Connect),

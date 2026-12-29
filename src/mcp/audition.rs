@@ -60,6 +60,7 @@ impl Args {
         let requested = self.length_ms.unwrap_or(3000);
         ensure!((1..=5000).contains(&requested), "Use a length_ms of 1–5000");
         let length = requested.min(p.duration() - start);
+        p.check_music(start..start + length)?;
         let pcm = Scene::listen(p, start, length)?;
         let mut peak = 0u16;
         let mut power = 0.;

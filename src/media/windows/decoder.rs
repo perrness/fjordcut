@@ -208,7 +208,7 @@ impl Reader {
         root: Option<&Path>,
         args: &[&str],
     ) -> Result<Self> {
-        Self::start_with_progress(path, kind, seek_us, root, args, None)
+        Self::start_with_progress(path, kind, seek_us, root, args, None, None)
     }
 
     pub(super) fn start_with_progress(
@@ -218,6 +218,7 @@ impl Reader {
         root: Option<&Path>,
         args: &[&str],
         progress: Option<&Progress>,
+        song: Option<&crate::music::MusicSource>,
     ) -> Result<Self> {
         let mut cmd = files::background(&formats::ffmpeg()?);
         cmd.args([
@@ -240,7 +241,10 @@ impl Reader {
         if kind == Kind::Video {
             cmd.args(["-colorspace:v", "bt709"]);
         }
-        let mut file = open_source(path)?;
+        let mut file = match song {
+            Some(source) => source.open(path)?,
+            None => open_source(path)?,
+        };
         let offset = if matches!(kind, Kind::Video | Kind::Audio) {
             source_offset(path, &mut file, progress)?
         } else {

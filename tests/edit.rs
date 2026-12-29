@@ -12,6 +12,7 @@ fn media(name: &str, kind: Kind, duration_ms: Ms) -> Media {
         fps: 30.,
         has_audio: matches!(kind, Kind::Audio | Kind::Video),
         music: false,
+        freetouse: None,
         prepared: false,
         sample: None,
     }
@@ -589,4 +590,93 @@ fn step_follows_the_exact_frame_grid_for_long_recordings() -> Result<()> {
     );
     assert_eq!(step_frame(project.fps_milli, project.duration(), 67, 1), 68);
     Ok(())
+}
+
+#[test]
+fn music_sequence_fits_the_exact_movie_and_credits_only_the_audible_sources() -> Result<()> {
+    let mut p = Project::new("Turen");
+    let video = p.import(media("sky.mov", Kind::Video, 25_000));
+    p.append(video, 0, None)?;
+    let ids: Vec<_> = ["Fjell", "Sol", "Hav"]
+        .into_iter()
+        .enumerate()
+        .map(|(n, title)| {
+            let mut song = media(&format!("{title}.mp3"), Kind::Audio, 12_000);
+            song.freetouse = Some(fjordcut::music::Credit {
+                track_id: format!("a8b1287b-292b-48ea-ab9c-{n:012}"),
+                title: title.into(),
+                artists: "Ægir & Øya".into(),
+            });
+            p.import(song)
+        })
+        .collect();
+    let before = p.clone();
+    assert!(p.music_sequence(&ids[..2], 0, None, 0.2, 800).is_err());
+    assert_eq!(p, before);
+    assert!(p.music_credits(Codec::H264).is_none());
+    let placed = p.music_sequence(&ids, 0, None, 0.2, 800)?;
+    assert_eq!(placed.len(), 3);
+    assert_eq!(
+        p.sounds
+            .iter()
+            .map(|s| (s.at_ms, s.duration()))
+            .collect::<Vec<_>>(),
+        [(0, 12_000), (12_000, 12_000), (24_000, 1_000)]
+    );
+    assert_eq!(p.sounds[2].fade_out_ms, 500);
+    assert!(
+        p.sounds
+            .iter()
+            .all(|s| s.volume == 0.2 && p.media(s.media).unwrap().music)
+    );
+    assert_eq!(p.clips, before.clips);
+    let with_music = p.clone();
+    assert!(p.music_sequence(&ids, 0, None, 0.5, 0).is_err());
+    assert_eq!(p, with_music);
+    p.sounds[2].volume = 0.;
+    p.add_sound(ids[2], 25_000, 0, None)?;
+    p.split_item(placed[0], 6_000)?;
+    p.sounds.reverse();
+    p.classify(ids[0], false)?;
+    let credits = p.music_credits(Codec::H264).unwrap();
+    assert_eq!(
+        credits,
+        "Music from Free To Use\nhttps://freetouse.com/music\nFjell by Ægir & Øya\nSol by Ægir & Øya"
+    );
+    assert!(p.music_credits(Codec::Gif).is_none());
+    p.validate()
+}
+
+#[test]
+fn music_can_set_the_pace_before_assembling_the_first_video() -> Result<()> {
+    let mut p = Project::new("Draft");
+    let a = p.import(media("one.mp3", Kind::Audio, 20_000));
+    let b = p.import(media("two.mp3", Kind::Audio, 19_000));
+    let items = p.music_sequence(&[a, b], 1500, Some(10_000), 0.25, 0)?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(p.sounds[0].at_ms, 1500);
+    assert_eq!(p.sounds[0].duration(), 10_000);
+    assert_eq!(p.duration(), 0);
+    assert!(!p.media(b)?.music);
+    p.validate()
+}
+
+#[test]
+fn an_unused_fallback_can_still_play_as_a_sound_effect() -> Result<()> {
+    let mut p = Project::new("Draft");
+    let song = p.import(media("song.mp3", Kind::Audio, 20_000));
+    let effect = p.import(media("ocean.mp3", Kind::Audio, 19_000));
+    p.add_sound(effect, 3000, 0, Some(800))?;
+    let original = p.clone();
+    assert!(
+        p.music_sequence(&[song, effect], 0, Some(24_000), 0.25, 0)
+            .is_err()
+    );
+    assert_eq!(p, original);
+    let items = p.music_sequence(&[song, effect], 0, Some(10_000), 0.25, 0)?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(p.sounds[0], original.sounds[0]);
+    assert!(!p.media(effect)?.music);
+    assert_eq!(p.sounds[1].media, song);
+    p.validate()
 }

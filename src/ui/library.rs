@@ -244,19 +244,37 @@ impl Editor {
                 SOFT,
             );
         } else {
-            text(
+            let audition =
+                !self.p.clips.is_empty() && self.p.media.iter().any(|m| m.kind == Kind::Audio);
+            if action(
                 ui,
-                footer.left_center() + vec2(14., 0.),
-                Align2::LEFT_CENTER,
-                crate::language::translated!("{} elementer", "{} items", items.len()),
-                body(12.),
-                SUB,
-            );
-            if !self.p.clips.is_empty()
-                && self.p.media.iter().any(|m| m.kind == Kind::Audio)
+                inside(footer, 5., 3., 116., 28.),
+                i::MUSIC_NOTES,
+                tr("Finn musikk", "Find music"),
+                Btn::Quiet,
+            )
+            .on_hover_text(tr(
+                "Søk og lytt på Free To Use",
+                "Browse and listen on Free To Use",
+            ))
+            .clicked()
+            {
+                self.perform(Self::open_catalog);
+            }
+            if !audition {
+                text(
+                    ui,
+                    footer.right_center() - vec2(14., 0.),
+                    Align2::RIGHT_CENTER,
+                    crate::language::translated!("{} elementer", "{} items", items.len()),
+                    body(12.),
+                    SUB,
+                );
+            }
+            if audition
                 && action(
                     ui,
-                    inside(footer, footer.width() - 145., 3., 135., 28.),
+                    inside(footer, footer.width() - 129., 3., 124., 28.),
                     i::HEADPHONES,
                     tr("Prøv musikk", "Audition music"),
                     Btn::Quiet,
@@ -521,6 +539,15 @@ impl Editor {
                 });
             }
             if let Ok(m) = self.p.media(id) {
+                if let Some(credit) = &m.freetouse {
+                    ui.separator();
+                    ui.hyperlink_to("Free To Use", crate::music::catalog::SOURCE);
+                    if ui.button(tr("Kopier kreditering", "Copy credit")).clicked() {
+                        ui.ctx().copy_text(credit.text());
+                        ui.close();
+                    }
+                    ui.separator();
+                }
                 let video = m.kind == Kind::Video;
                 let audio = m.has_audio;
                 if video
@@ -624,7 +651,10 @@ impl Editor {
                     }
                     new
                 }
-                Kind::Audio => self.p.add_sound(id, at, 0, None)?,
+                Kind::Audio => {
+                    m.check_music_source()?;
+                    self.p.add_sound(id, at, 0, None)?
+                }
                 Kind::Image | Kind::Gif => {
                     self.p
                         .add_overlay(Some(id), None, at, (self.p.duration() - at).clamp(1, 3000))

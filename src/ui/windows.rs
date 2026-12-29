@@ -99,6 +99,7 @@ struct Request {
     scene: Scene,
     scopes: bool,
     start: Ms,
+    end: Ms,
     rate: i8,
     active: Arc<AtomicBool>,
     display: Arc<Mutex<Display>>,
@@ -118,6 +119,9 @@ impl Request {
         while index < scene.count() && self.active.load(Ordering::Acquire) {
             let still = (self.rate == 0).then_some(self.start);
             let at = still.unwrap_or_else(|| scene.time(index));
+            if origin.is_some() && at >= self.end {
+                break;
+            }
             let (pixels, measurement) = video.display(still, self.scopes)?;
             if !self.active.load(Ordering::Acquire) {
                 break;
@@ -126,7 +130,13 @@ impl Request {
                 if scene.has_audio() {
                     // A missing or unavailable sound device must still allow
                     // the editor to play and inspect video.
-                    sound = output(self)?;
+                    sound = output(
+                        Mixer::new(scene, self.start),
+                        self.end - self.start,
+                        self.rate,
+                        self.active.clone(),
+                        self.display.clone(),
+                    )?;
                 }
                 if !self.active.load(Ordering::Acquire) {
                     break;
@@ -147,7 +157,7 @@ impl Request {
                     );
                 }
                 let now = self.start + clock.elapsed().as_millis() as Ms * Ms::from(self.rate);
-                if now >= scene.duration() {
+                if now >= self.end {
                     break;
                 }
                 // Fast shuttle and slow sources can outrun the decoder.
@@ -176,9 +186,8 @@ impl Request {
             index = next_index;
         }
         if let Some(clock) = origin {
-            let duration = Duration::from_millis(
-                ((scene.duration() - self.start) / Ms::from(self.rate)) as u64,
-            );
+            let duration =
+                Duration::from_millis(((self.end - self.start) / Ms::from(self.rate)) as u64);
             while self.active.load(Ordering::Acquire) && clock.elapsed() < duration {
                 thread::sleep(Duration::from_millis(4));
             }
@@ -241,7 +250,7 @@ impl Player {
         })
     }
 
-    fn request(&mut self, at: Ms, rate: i8) {
+    fn request(&mut self, at: Ms, rate: i8, until: Option<Ms>) {
         self.active.store(false, Ordering::Release);
         self.active = Arc::new(AtomicBool::new(true));
         self.display = Arc::default();
@@ -250,10 +259,16 @@ impl Player {
         self.rate = rate;
         if let Some(scene) = &self.scene {
             self.start = at.clamp(0, scene.duration() - 1);
+            // Bound the audio queue too. Prefetching past the selection
+            // could open a replaced song that the user never asked to play.
+            let end = until
+                .unwrap_or(scene.duration())
+                .clamp(self.start + 1, scene.duration());
             let _ = self.requests.send(Request {
                 scene: scene.clone(),
                 scopes: self.scopes,
                 start: self.start,
+                end,
                 rate,
                 active: self.active.clone(),
                 display: self.display.clone(),
@@ -285,7 +300,7 @@ impl Player {
                 self.pending_seek = Some(at);
                 ui.ctx().request_repaint_after(Duration::from_millis(16));
             } else {
-                self.request(at, 0);
+                self.request(at, 0, None);
             }
         }
         if let Some(texture) = &self.texture {
@@ -298,13 +313,13 @@ impl Player {
         }
     }
 
-    pub fn load(&mut self, scene: Option<&Scene>, at: Ms, playing: bool) {
+    pub fn load(&mut self, scene: Option<&Scene>, at: Ms, play_until: Option<Ms>) {
         if scene.is_none() {
             self.texture = None;
         }
         *SCOPE.lock().unwrap() = None;
         self.scene = scene.cloned();
-        self.request(at, i8::from(playing));
+        self.request(at, i8::from(play_until.is_some()), play_until);
     }
     pub fn step_time(&self, fps: u32, duration: Ms, head: Ms, frames: i32) -> Ms {
         if let Some(scene) = self.scene.as_ref().filter(|s| s.duration() == duration) {
@@ -319,15 +334,26 @@ impl Player {
         if !exact && self.rate == 0 && self.active.load(Ordering::Acquire) {
             self.pending_seek = Some(at);
         } else {
-            self.request(at, 0);
+            self.request(at, 0, None);
         }
     }
-    pub fn play(&mut self, on: bool) {
-        self.rate(i8::from(on));
+    pub fn play_until(&mut self, end: Ms) {
+        self.request(
+            self.pending_seek.unwrap_or_else(|| self.position()),
+            1,
+            Some(end),
+        );
+    }
+    pub fn pause(&mut self) {
+        self.rate(0);
     }
     pub fn rate(&mut self, speed: i8) {
         if speed != self.rate {
-            self.request(self.pending_seek.unwrap_or_else(|| self.position()), speed);
+            self.request(
+                self.pending_seek.unwrap_or_else(|| self.position()),
+                speed,
+                None,
+            );
         }
     }
     pub fn rewind(&mut self, at: Ms) {
@@ -350,9 +376,51 @@ impl Player {
     }
 }
 
+pub(super) fn play_song(
+    m: &crate::model::Media,
+    from: Ms,
+    progress: &media::Progress,
+) -> Result<()> {
+    let active = Arc::new(AtomicBool::new(true));
+    let display: Arc<Mutex<Display>> = Arc::default();
+    let _stream = output(
+        Mixer::song(m, from),
+        m.duration_ms - from,
+        1,
+        active.clone(),
+        display.clone(),
+    )?
+    .context(crate::language::tr(
+        "Ingen lydutgang",
+        "No audio output available",
+    ))?;
+    let start = Instant::now();
+    while !progress.cancelled.load(Ordering::Relaxed) {
+        if let Some(error) = display.lock().unwrap().error.take() {
+            anyhow::bail!("{error}");
+        }
+        let at = from + start.elapsed().as_millis() as Ms;
+        if at >= m.duration_ms {
+            break;
+        }
+        progress
+            .permille
+            .store((1000 * at / m.duration_ms) as u32, Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(25));
+    }
+    active.store(false, Ordering::Release);
+    Ok(())
+}
+
 /// WASAPI's callback consumes only ready PCM. Decoding never runs on the
 /// device thread. The bounded queue also limits work ahead of a seek.
-fn output(request: &Request) -> Result<Option<cpal::Stream>> {
+fn output(
+    mut mixer: Mixer,
+    mut left: Ms,
+    speed: i8,
+    active: Arc<AtomicBool>,
+    display: Arc<Mutex<Display>>,
+) -> Result<Option<cpal::Stream>> {
     let Some(device) = cpal::default_host().default_output_device() else {
         return Ok(None);
     };
@@ -360,13 +428,9 @@ fn output(request: &Request) -> Result<Option<cpal::Stream>> {
         return Ok(None);
     };
     let (send, receive) = mpsc::sync_channel(5);
-    let mut mixer = Mixer::new(&request.scene, request.start);
-    let mut left = request.scene.duration() - request.start;
     let initial = left.min(120);
     let first = mixer.chunk(initial)?;
     left -= initial;
-    let active = request.active.clone();
-    let speed = request.rate;
     let stream = match config.sample_format() {
         cpal::SampleFormat::F32 => stream::<f32>(
             &device,
@@ -395,7 +459,6 @@ fn output(request: &Request) -> Result<Option<cpal::Stream>> {
         _ => return Ok(None),
     };
     let Ok(stream) = stream else { return Ok(None) };
-    let display = request.display.clone();
     thread::Builder::new().name("audio".into()).spawn(move || {
         while left > 0 && active.load(Ordering::Acquire) {
             let length = left.min(100);

@@ -107,6 +107,9 @@ fn import_other_containers() -> Result<()> {
     let dir =
         PathBuf::from(std::env::var_os("FJORDCUT_FIXTURES").expect("Run the media test script"))
             .canonicalize()?;
+    // probe stores ordinary Windows drive paths without a verbatim prefix.
+    #[cfg(windows)]
+    let dir = dunce::simplified(&dir);
     let mut p = Project::new("Formats");
     for name in ["sky.mkv", "sky.webm", "sky.avi", "sky.mxf", "bell.ogg"] {
         let m = probe(&dir.join(name))?;

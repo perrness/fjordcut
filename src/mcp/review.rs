@@ -583,6 +583,7 @@ mod tests {
             height: 2160,
             fps: 60.,
             music: false,
+            freetouse: None,
             prepared: false,
             has_audio: true,
             sample: None,
@@ -982,6 +983,50 @@ mod tests {
         })?;
         assert_eq!(next.sounds[0].duration(), 2500);
         assert_eq!(next.overlays[0].duration_ms, 2500);
+        Ok(())
+    }
+
+    #[test]
+    fn review_cannot_restore_a_replaced_recording_or_close_its_comment() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("Rytme.mp3");
+        std::fs::write(&file, b"recording one")?;
+        let mut p = project()?;
+        let song = p.import(Media {
+            path: file.clone(),
+            kind: Kind::Audio,
+            music: true,
+            freetouse: Some(crate::music::Credit {
+                track_id: "12345678-beef-4000-8000-123456789012".into(),
+                title: "Rytme".into(),
+                artists: "Åse".into(),
+            }),
+            sample: Some(crate::relink::sample(&file)?),
+            ..p.media[0].clone()
+        });
+        let sound = p.add_sound(song, 0, 0, Some(1500))?;
+        let id = p.comment(Target::capture(&p, Some(sound), Some(400), None)?, "Mute")?;
+        let store = Store::new(&folder.path().join("Film.fjord"))?;
+        let initial = store.create(p.clone())?;
+        std::fs::write(&file, b"recording two")?;
+        let mute = draft_json(&p, |_, _, _| {
+            Ok(json!({"answers":[answer(id,"volume","0")]}))
+        })?;
+        let muted = store.save_from(initial.revision, Some(&p), mute)?;
+        let mut p = muted.project;
+        let id = p.comment(Target::capture(&p, Some(sound), Some(400), None)?, "Unmute")?;
+        let original = store.save(muted.revision, p.clone())?;
+        let louder = draft_json(&p, |_, _, _| {
+            Ok(json!({"answers":[answer(id,"volume","0.3")]}))
+        })?;
+        assert!(
+            store
+                .save_from(original.revision, Some(&p), louder)
+                .is_err()
+        );
+        let retained = store.load()?;
+        assert_eq!(retained.revision, original.revision);
+        assert_eq!(retained.project, p);
         Ok(())
     }
 

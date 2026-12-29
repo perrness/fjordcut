@@ -103,9 +103,10 @@ impl Job {
             )
         );
         let language = whisper::language(language)?;
-        let engine = whisper::Engine::locate()?;
         dialogue(&mut p, include_music);
+        p.check_music(range.clone())?;
         let recordings = recordings(&p, &range)?;
+        let engine = whisper::Engine::locate()?;
         let progress = Arc::new(Progress::default());
         let work = progress.clone();
         let window = range.clone();

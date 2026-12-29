@@ -64,6 +64,13 @@ impl Sort {
 }
 
 impl Media {
+    pub(crate) fn display_name(&self) -> String {
+        self.freetouse.as_ref().map_or_else(
+            || self.name().into(),
+            |c| format!("{} – {}", c.title, c.artists),
+        )
+    }
+
     pub fn category(&self) -> Category {
         match self.kind {
             Kind::Audio if self.music => Category::Music,
@@ -135,7 +142,7 @@ impl Project {
         let files = self.media.iter().map(|m| Entry {
             id: m.id,
             category: m.category(),
-            name: m.name().into(),
+            name: m.display_name(),
             duration_ms: m.duration_ms,
             first_use_ms: used.get(&m.id).map(|x| x.0),
             first_item_id: used.get(&m.id).map(|x| x.1),

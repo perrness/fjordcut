@@ -63,6 +63,16 @@ pub(super) enum Edit {
     Classify { media: Id, music: bool },
     /// Apply a music placement from audition. A replacement keeps the start and fades.
     Soundtrack { song: crate::music::Song },
+    /// Fill the movie from at_ms (default zero), or set duration_ms for a planned cut.
+    /// Ordered songs, last trimmed to fit. Fails on overlaps or insufficient music.
+    /// For analyze_music use groups["i"] or [created_ids_by_edit[i]] for just one song.
+    MusicSequence {
+        media_ids: Vec<Id>,
+        at_ms: Option<Ms>,
+        duration_ms: Option<Ms>,
+        volume: Option<f64>,
+        fade_ms: Option<Ms>,
+    },
     /// Add music or sound from a file. Volume is 0..1.
     AddSound {
         media: Id,
@@ -295,6 +305,21 @@ impl Edit {
                 .paste_grade(p, &ids)?,
             Self::Classify { media, music } => p.classify(media, music)?,
             Self::Soundtrack { song } => created = Some(song.apply(p)?),
+            Self::MusicSequence {
+                media_ids,
+                at_ms,
+                duration_ms,
+                volume,
+                fade_ms,
+            } => {
+                return p.music_sequence(
+                    &media_ids,
+                    at_ms.unwrap_or(0),
+                    duration_ms,
+                    volume.unwrap_or(0.25),
+                    fade_ms.unwrap_or(400),
+                );
+            }
             Self::AddSound {
                 media,
                 at_ms,

@@ -8,7 +8,7 @@ use crate::{
     media::{self, Progress},
     model::{Id, Media, Ms, Sound},
 };
-pub(super) use analysis::Analysis;
+use analysis::Analysis;
 use anyhow::{Context, bail, ensure};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::Ordering,
+        atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
     },
     thread::{self, JoinHandle},
@@ -30,6 +30,10 @@ pub(super) struct Args {
     revision: Option<u64>,
     /// Timeline sound ID. Uses its exact source trim and timeline position.
     sound_id: Option<Id>,
+    /// Up to 64 timeline sound IDs in playback order, without overlaps.
+    sound_ids: Option<Vec<Id>>,
+    /// Zero-based song to page in a multi-song analysis, default 0.
+    track_index: Option<usize>,
     /// Library media ID. Assumes the whole recording starts at zero.
     media: Option<Id>,
     /// Standalone relative path for inspection without a project.
@@ -60,57 +64,73 @@ struct Source {
 }
 
 impl Source {
-    fn open(server: &Server, args: &Args) -> Result<Self> {
-        let (binding, path, sound) = match (&args.project, &args.path) {
-            (Some(project), None) => {
-                ensure!(
-                    args.media.is_some() != args.sound_id.is_some(),
-                    "Choose media or sound_id"
-                );
-                let snap = server.read(project)?;
-                ensure!(
-                    args.revision.is_none_or(|r| r == snap.revision),
-                    "Project changed. Call get_project."
-                );
-                let sound = args
-                    .sound_id
-                    .map(|id| {
-                        snap.project
-                            .sounds
-                            .iter()
-                            .find(|s| s.id == id)
-                            .cloned()
-                            .context("Unknown sound_id")
-                    })
-                    .transpose()?;
-                let id = args
-                    .media
-                    .or_else(|| sound.as_ref().map(|s| s.media))
-                    .unwrap();
-                let media = snap.project.media(id)?;
-                ensure!(media.has_audio, "No audio in this file");
-                let binding = Binding {
-                    project: server.path(project, false)?,
-                    revision: snap.revision,
-                    inode: snap.inode,
-                    media: media.clone(),
-                };
-                (Some(binding), media.path.clone(), sound)
-            }
-            (None, Some(path))
-                if args.revision.is_none() && args.media.is_none() && args.sound_id.is_none() =>
-            {
-                (None, server.path(path, false)?, None)
-            }
-            _ => bail!("Use project with sound_id or media, or a standalone path"),
+    fn open(server: &Server, args: &Args) -> Result<Vec<Self>> {
+        if let Some(path) = &args.path {
+            ensure!(
+                args.project.is_none()
+                    && args.revision.is_none()
+                    && args.media.is_none()
+                    && args.sound_id.is_none()
+                    && args.sound_ids.is_none(),
+                "Supply a standalone path without a project or IDs"
+            );
+            let path = server.path(path, false)?;
+            return Ok(vec![Self {
+                key: source_key(&path)?,
+                path,
+                binding: None,
+                sound: None,
+            }]);
+        }
+        let project = args
+            .project
+            .as_deref()
+            .context("Choose a project or standalone path")?;
+        let snap = server.read(project)?;
+        ensure!(
+            args.revision.is_none_or(|r| r == snap.revision),
+            "Project changed. Call get_project."
+        );
+        let project = server.path(project, false)?;
+        let source = |id: Id, sound: Option<Sound>| -> Result<Self> {
+            let media = snap.project.media(id)?;
+            ensure!(media.has_audio, "No audio in this file");
+            let binding = Binding {
+                project: project.clone(),
+                revision: snap.revision,
+                inode: snap.inode,
+                media: media.clone(),
+            };
+            Ok(Self {
+                binding: Some(binding),
+                path: media.path.clone(),
+                key: source_key(&media.path)?,
+                sound,
+            })
         };
-        let key = source_key(&path)?;
-        Ok(Self {
-            binding,
-            path,
-            key,
-            sound,
-        })
+        let ids = match (&args.media, &args.sound_id, &args.sound_ids) {
+            (Some(id), None, None) => return Ok(vec![source(*id, None)?]),
+            (None, Some(id), None) => std::slice::from_ref(id),
+            (None, None, Some(ids)) if (1..=64).contains(&ids.len()) => ids.as_slice(),
+            _ => bail!("Choose media, sound_id or 1–64 sound_ids"),
+        };
+        let mut end = 0;
+        ids.iter()
+            .map(|id| {
+                let sound = snap
+                    .project
+                    .sounds
+                    .iter()
+                    .find(|s| s.id == *id)
+                    .context("Unknown sound_id")?;
+                ensure!(
+                    sound.at_ms >= end,
+                    "Use non-overlapping sound_ids in timeline order"
+                );
+                end = sound.at_ms + sound.duration();
+                source(sound.media, Some(sound.clone()))
+            })
+            .collect()
     }
 
     // Probing can require a full conversion. Do it on the cancellable
@@ -130,6 +150,7 @@ impl Source {
             },
             _ => media,
         };
+        let mut media = media;
         if let Some(b) = &self.binding {
             let original = &b.media;
             ensure!(
@@ -138,6 +159,7 @@ impl Source {
                     && (original.sample.is_none() || original.sample == media.sample),
                 "Music file changed since import. Restore the original or import the replacement under a new name."
             );
+            media.freetouse.clone_from(&original.freetouse);
         }
         ensure!(media.has_audio, "No audio in this file");
         let (range, at) = self
@@ -163,16 +185,61 @@ impl Source {
     }
 }
 
+/// Each song keeps its own beat and energy reference. Never extend a tempo
+/// across a gap, and favor the actual join between adjacent songs.
+pub(super) struct Timing(Vec<Analysis>);
+
+impl Timing {
+    pub fn snap(&self, boundary: Ms, preferred: Ms, low: Ms, high: Ms) -> Option<Ms> {
+        let track = self.0.iter().find(|data| data.span.contains(&boundary))?;
+        let join = self
+            .0
+            .windows(2)
+            .filter(|pair| pair[0].span.end == pair[1].span.start)
+            .map(|pair| pair[1].span.start)
+            .filter(|&at| {
+                (low..=high).contains(&at)
+                    && (at.abs_diff(preferred) <= 650 || at.abs_diff(boundary) <= 650)
+                    && (at == track.span.start || at == track.span.end)
+            })
+            .min_by_key(|at| at.abs_diff(boundary));
+        join.or_else(|| track.snap(boundary, preferred, low, high))
+    }
+}
+
 enum State {
-    Running(Receiver<Result<Analysis>>),
-    Complete(Arc<Analysis>),
+    Running(Receiver<Result<Timing>>),
+    Complete(Arc<Timing>),
     Failed(String),
     Cancelled,
 }
 
+#[cfg(test)]
+#[test]
+fn a_song_change_survives_varied_pacing_but_never_bridges_a_gap() {
+    let song = |span, beats| Analysis {
+        span,
+        beats,
+        cuts: vec![],
+        events: vec![],
+        highlights: vec![],
+        energy: vec![],
+        bpm: None,
+    };
+    let timing = Timing(vec![
+        song(0..12000, vec![11800]),
+        song(12000..24000, vec![13000, 23400]),
+        song(25000..35000, vec![25100]),
+    ]);
+    assert_eq!(timing.snap(12000, 13000, 10500, 13500), Some(12000));
+    assert_eq!(timing.snap(12000, 13000, 12200, 13500), Some(13000));
+    assert_eq!(timing.snap(24600, 25100, 23000, 26000), None);
+}
+
 pub(super) struct Session {
     id: u64,
-    source: Arc<Source>,
+    sources: Arc<Vec<Source>>,
+    index: Arc<AtomicUsize>,
     progress: Arc<Progress>,
     state: State,
     worker: Option<JoinHandle<()>>,
@@ -188,18 +255,30 @@ impl Drop for Session {
 }
 
 impl Session {
-    fn start(id: u64, source: Source) -> Result<Self> {
+    fn start(id: u64, sources: Vec<Source>) -> Result<Self> {
         let progress = Arc::new(Progress::default());
         let work = progress.clone();
         let (tx, rx) = mpsc::channel();
-        let source = Arc::new(source);
-        let input = source.clone();
+        let sources = Arc::new(sources);
+        let input = sources.clone();
+        let index = Arc::new(AtomicUsize::new(0));
+        let current = index.clone();
         let worker = thread::Builder::new().name("music".into()).spawn(move || {
-            let _ = tx.send(input.analyze(&work));
+            let results = input
+                .iter()
+                .enumerate()
+                .map(|(i, source)| {
+                    work.permille.store(0, Ordering::Relaxed);
+                    current.store(i, Ordering::Relaxed);
+                    source.analyze(&work)
+                })
+                .collect::<Result<Vec<_>>>();
+            let _ = tx.send(results.map(Timing));
         })?;
         Ok(Self {
             id,
-            source,
+            sources,
+            index,
             progress,
             state: State::Running(rx),
             worker: Some(worker),
@@ -221,8 +300,12 @@ impl Session {
         }
     }
 
-    fn page(&self, offset: usize, limit: usize) -> Result<Value> {
-        let src = &self.source;
+    fn check(&self) -> Result<()> {
+        self.sources.iter().try_for_each(Source::check)
+    }
+
+    fn page(&self, track: usize, offset: usize, limit: usize) -> Result<Value> {
+        let src = self.sources.get(track).context("Unknown track_index")?;
         let mut info = json!({"analysis_id":self.id});
         if let Some(binding) = &src.binding {
             info["revision"] = json!(binding.revision);
@@ -231,12 +314,30 @@ impl Session {
         match &self.state {
             State::Running(_) => {
                 info["status"] = json!("analyzing");
-                info["percent"] = json!(self.progress.permille.load(Ordering::Relaxed) / 10);
+                let done = self.index.load(Ordering::Relaxed) * 1000
+                    + self.progress.permille.load(Ordering::Relaxed) as usize;
+                info["percent"] = json!(done / (10 * self.sources.len()));
             }
             State::Cancelled => info["status"] = json!("cancelled"),
             State::Failed(error) => bail!("{error}"),
-            State::Complete(data) => {
-                src.check()?;
+            State::Complete(timing) => {
+                self.check()?;
+                if timing.0.len() > 1 {
+                    info["track_index"] = json!(track);
+                    info["tracks"] = json!(
+                        timing
+                            .0
+                            .iter()
+                            .zip(self.sources.iter())
+                            .map(|(data, source)| {
+                                json!({"sound_id":source.sound.as_ref().map(|s|s.id),
+                            "at_ms":data.span.start, "end_ms":data.span.end,
+                            "beat_count":data.beats.len(), "bpm":data.bpm})
+                            })
+                            .collect::<Vec<_>>()
+                    );
+                }
+                let data = &timing.0[track];
                 ensure!(offset < data.energy.len(), "Offset outside analyzed range");
                 let end = (offset + limit).min(data.energy.len());
                 let duration = data.span.end - data.span.start;
@@ -286,6 +387,7 @@ impl Server {
         let wait = args.wait_ms.unwrap_or(2000);
         let limit = args.limit.unwrap_or(60);
         let offset = args.offset.unwrap_or(0);
+        let track = args.track_index.unwrap_or(0);
         let cancel = args.cancel.unwrap_or(false);
         ensure!(
             wait <= 20000 && (1..=120).contains(&limit),
@@ -297,7 +399,8 @@ impl Server {
                     && args.revision.is_none()
                     && args.media.is_none()
                     && args.path.is_none()
-                    && args.sound_id.is_none(),
+                    && args.sound_id.is_none()
+                    && args.sound_ids.is_none(),
                 "Do not combine analysis_id with a new source"
             );
             ensure!(
@@ -313,7 +416,8 @@ impl Server {
                     "Wait for or cancel the current music analysis"
                 );
             }
-            let source = Source::open(self, &args)?;
+            let sources = Source::open(self, &args)?;
+            let source = sources.get(track).context("Unknown track_index")?;
             if let Some(binding) = &source.binding {
                 let length = source
                     .sound
@@ -324,12 +428,12 @@ impl Server {
                     "Offset outside analyzed range"
                 );
             }
-            self.music = Some(Session::start(self.next_job, source)?);
+            self.music = Some(Session::start(self.next_job, sources)?);
             self.next_job += 1;
         }
         let session = self.music.as_mut().unwrap();
         session.poll(wait, cancel);
-        session.page(offset, limit)
+        session.page(track, offset, limit)
     }
 
     pub(super) fn music_timing(
@@ -337,22 +441,21 @@ impl Server {
         id: u64,
         project: &Path,
         revision: u64,
-    ) -> Result<Arc<Analysis>> {
+    ) -> Result<Arc<Timing>> {
         let session = self
             .music
             .as_ref()
             .filter(|m| m.id == id)
             .context("Unknown or superseded music analysis")?;
-        let binding = session
-            .source
+        let binding = session.sources[0]
             .binding
             .as_ref()
-            .context("Run analyze_music with project and sound_id or media first")?;
+            .context("Run analyze_music with project and sound_id, sound_ids or media first")?;
         ensure!(
             binding.project == project && binding.revision == revision,
             "Music analysis requires the original project and revision"
         );
-        session.source.check()?;
+        session.check()?;
         let State::Complete(data) = &session.state else {
             bail!("Wait for analyze_music to complete");
         };

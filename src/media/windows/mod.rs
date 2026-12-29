@@ -453,6 +453,7 @@ mod tests {
             fps,
             has_audio: true,
             music: false,
+            freetouse: None,
             prepared: false,
             sample: None,
         }

@@ -189,10 +189,8 @@ impl Workers {
                     req = latest;
                 }
                 let revision = req.revision;
-                #[cfg(windows)]
-                let scene = Scene::new(&req.project, req.height, req.bypass);
-                #[cfg(not(windows))]
                 let scene = (|| {
+                    #[cfg(not(windows))]
                     if let Some((prior, base)) = previous.as_ref()
                         && prior.height == req.height
                         && prior.bypass == req.bypass
@@ -201,6 +199,9 @@ impl Workers {
                     {
                         return Ok(scene);
                     }
+                    // Preparing a scene opens sound sources even when paused.
+                    // A refresh can also replace the scene during playback.
+                    req.project.check_music(0..req.project.duration())?;
                     Scene::new(&req.project, req.height, req.bypass)
                 })();
                 #[cfg(not(windows))]

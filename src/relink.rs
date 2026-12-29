@@ -15,7 +15,10 @@ use std::{
 
 /// A cheap check for common file mix-ups. This is not a full-file digest.
 pub(crate) fn sample(path: &Path) -> std::io::Result<(u64, u32)> {
-    let mut reader = File::open(path)?;
+    sample_file(&mut File::open(path)?)
+}
+
+pub(crate) fn sample_file(reader: &mut File) -> std::io::Result<(u64, u32)> {
     let len = reader.metadata()?.len();
     let mut hash = crc32fast::Hasher::new();
     let mut buf = [0; 16 * 1024];
@@ -30,6 +33,11 @@ pub(crate) fn sample(path: &Path) -> std::io::Result<(u64, u32)> {
         }
     }
     Ok((len, hash.finalize()))
+}
+
+/// A different recording at the old path is still missing its original.
+pub(crate) fn available(m: &Media) -> bool {
+    m.path.is_absolute() && m.path.is_file() && m.check_music_source().is_ok()
 }
 
 #[derive(Clone)]
@@ -114,6 +122,7 @@ impl Match {
         }
         next.id = old.id;
         next.music = old.music;
+        next.freetouse.clone_from(&old.freetouse);
         Ok(Self {
             before: old.clone(),
             after: next,
@@ -232,6 +241,7 @@ mod tests {
             fps: 25.,
             has_audio: true,
             music: false,
+            freetouse: None,
             prepared: true,
             sample: Some((21218, 3473051558)),
         };
@@ -274,6 +284,7 @@ mod tests {
             fps: 0.,
             has_audio: true,
             music: true,
+            freetouse: None,
             prepared: false,
             sample: Some((21218, 3473051558)),
         };

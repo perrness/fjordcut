@@ -11,6 +11,12 @@ Under **Assets** in the [latest release](https://github.com/perrness/fjordcut/re
 
 Windows uses the same editing tools and project format as the Mac release. The viewer uses wgpu and WASAPI. Bundled FFmpeg programs handle video decoding and encoding on the CPU. Playback and export speed can differ from a Mac with hardware encoding. When exporting with audio, allow about 12 MB of extra space on the destination drive for every minute of the movie, including sections at normal speed. Title fonts and color rendering can differ slightly between platforms. The footage scanner measures properties such as motion, sharpness and brightness. Apple Vision subject labels are available on macOS only.
 
+### Music in builds from main
+
+Choose **Find music** in the library or **Menu → Timeline → Find Music…**. Search and downloads use Windows' system `curl.exe` over HTTPS. Click a waveform to preview, choose **Download** and **Try in film**, then press **Enter** to keep your choice. The local MP3 plays through the bundled decoder and WASAPI. For personal, non-commercial social posts, choose **Copy credits** when exporting and paste the text into the description. See [Free To Use licensing](https://freetouse.com/license) and the [agent workflow](MCP.md#find-music-for-a-movie).
+
+In deeply nested folders, Fjordcut may shorten the MP3 filename to keep the song accessible to the editor and MCP. The library and credits retain the full title and artist names. If the path is still too long, move the project to a shorter path, reconnect the originals and retry the download.
+
 ### Move a Mac project to Windows
 
 Copy the .fjord file, its .fjord.history folder, the original recordings, graphics, music and LUTs. Keep a separate backup. Open the copied project, click its name and choose **Find missing files in a folder**. Choose the folder with the originals and review the proposed matches. Repeat for other folders, or reconnect a renamed item from its library menu. The project stores absolute paths. Save the Windows copy separately so the Mac copy retains its original locations. Mac 0.1.5 cannot open projects with Windows file paths.
@@ -65,14 +71,26 @@ Use the [manual release workflow](https://github.com/perrness/fjordcut/blob/main
 
 ## Run Rust tests on Windows
 
-[Checks](https://github.com/perrness/fjordcut/blob/main/.github/workflows/checks.yml) runs the shared and Windows-specific Rust tests on a Windows x64 runner. To run them locally, use an x64 Visual Studio developer shell with the Windows SDK (`rc.exe`) and Rust via rustup. From the repository root, copy two files from an extracted Fjordcut package and run the suite in PowerShell.
+[Checks](https://github.com/perrness/fjordcut/blob/main/.github/workflows/checks.yml) runs the shared and Windows-specific Rust tests on a Windows x64 runner. To run them locally, use an x64 Visual Studio developer shell with the Windows SDK (`rc.exe`) and Rust via rustup. From the repository root, copy the subtitle font, FFmpeg and FFprobe from an extracted Fjordcut package and run the suite in PowerShell.
 
     $app = 'C:\Apps\Fjordcut'
     $deps = 'target\release\deps'
     New-Item -ItemType Directory -Force "$deps\Resources\Fonts", "$deps\bin" | Out-Null
     Copy-Item "$app\Resources\Fonts\NotoSansCJKsc-Regular.otf" "$deps\Resources\Fonts"
-    Copy-Item "$app\bin\ffmpeg.exe" "$deps\bin"
+    Copy-Item "$app\bin\ffmpeg.exe", "$app\bin\ffprobe.exe" "$deps\bin"
     cargo test --release --locked
+
+## Test the music browser
+
+Use a logged-in Windows session with an audio output and the extracted app folder above. The test uses generated media, simulated catalogue responses and a fresh project. It clicks through two pages, listens and seeks, downloads a free track and compares the result with MCP. It also checks that a replaced MP3 is rejected and compares every exported frame with and without music.
+
+    cargo build --release --locked --features ui-test
+    New-Item -ItemType Directory -Force 'target\release\bin', 'target\release\Resources\Fonts' | Out-Null
+    Copy-Item "$app\bin\ffmpeg.exe", "$app\bin\ffprobe.exe" 'target\release\bin'
+    Copy-Item "$app\Resources\Fonts\NotoSansCJKsc-Regular.otf" 'target\release\Resources\Fonts'
+    $env:FFMPEG = "$app\bin\ffmpeg.exe"
+    $folder = New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
+    python -X utf8 tests/catalog.py 'target\release\fjordcut.exe' $folder.FullName
 
 ## Test a package
 
@@ -88,4 +106,4 @@ To test the updater on Windows, build a test editor with `cargo build --release 
 
 The test serves a release over loopback to an isolated older editor. It checks rejection of modified downloads, cancellation, install on quit and restart into the saved example project. Only the test editor supports this local feed.
 
-For Rust tests built on the Mac with `cargo test --no-run --release --locked --target x86_64-pc-windows-gnullvm`, copy the bundled Noto font into `Resources/Fonts` beside the test executables. Point FJORDCUT_FFMPEG to the packaged ffmpeg.exe when running them. The three ignored render tests are part of the macOS test suite.
+For Rust tests built on the Mac with `cargo test --no-run --release --locked --target x86_64-pc-windows-gnullvm`, copy the bundled Noto font into `Resources/Fonts` and both ffmpeg.exe and ffprobe.exe into `bin` beside the test executables. The three ignored render tests use local media generated by tests/fixtures.py.

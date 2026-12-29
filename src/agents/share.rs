@@ -20,6 +20,7 @@ pub(crate) struct Share {
 pub(crate) struct Grant {
     pub id: String,
     pub project: PathBuf,
+    pub music: bool,
     dir: PathBuf,
 }
 
@@ -28,11 +29,21 @@ pub(crate) fn folder() -> PathBuf {
 }
 
 impl Share {
-    pub fn start(project: &Path, file_id: u64) -> Result<Self> {
-        Self::start_in(&folder(), project, file_id)
+    pub fn start(project: &Path, file_id: u64, music: bool) -> Result<Self> {
+        Self::start_with_music(&folder(), project, file_id, music)
     }
 
+    #[cfg(test)]
     pub(crate) fn start_in(base: &Path, project: &Path, file_id: u64) -> Result<Self> {
+        Self::start_with_music(base, project, file_id, false)
+    }
+
+    pub(crate) fn start_with_music(
+        base: &Path,
+        project: &Path,
+        file_id: u64,
+        music: bool,
+    ) -> Result<Self> {
         ensure!(
             base.is_absolute() && !base.is_symlink(),
             "Invalid app folder"
@@ -58,6 +69,10 @@ impl Share {
         live.try_lock()?;
         let mut gate = File::create_new(dir.path().join("identity"))?;
         gate.write_all(&file_id.to_le_bytes())?;
+        // Scope permission to this one live share. Older grants have no marker.
+        if music {
+            File::create_new(dir.path().join("allow-music"))?;
+        }
         let mut tmp = tempfile::NamedTempFile::new_in(dir.path())?;
         serde_json::to_writer(&mut tmp, &project)?;
         tmp.persist_noclobber(dir.path().join("project.json"))?;
@@ -91,7 +106,19 @@ fn is_live(dir: &Path) -> Result<bool> {
     ))
 }
 
+fn music_enabled(dir: &Path) -> bool {
+    dir.join("allow-music")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && !crate::files::is_link(&m))
+}
+
 impl Grant {
+    // Poll the original share's live lock without holding its commit gate
+    // while waiting for a network response.
+    pub(crate) fn music_active(&self) -> bool {
+        self.music && music_enabled(&self.dir) && is_live(&self.dir).unwrap_or(false)
+    }
+
     fn check(&self, gate: &mut File, file_id: u64) -> Result<()> {
         let mut authorized = [0; 8];
         gate.read_exact(&mut authorized)?;
@@ -172,6 +199,7 @@ pub(crate) fn current(base: &Path) -> Result<Option<Grant>> {
         grant = Some(Grant {
             id: id.to_owned(),
             project,
+            music: music_enabled(&dir),
             dir,
         });
     }

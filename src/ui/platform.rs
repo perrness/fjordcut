@@ -36,6 +36,41 @@ unsafe extern "C" {
 }
 
 pub struct Player(NonNull<c_void>);
+
+pub(super) fn play_song(
+    m: &crate::model::Media,
+    from: Ms,
+    progress: &media::Progress,
+) -> Result<()> {
+    unsafe extern "C" {
+        fn fc_music_preview(
+            path: *const c_char,
+            from: Ms,
+            report: extern "C" fn(*mut c_void, f64) -> bool,
+            ctx: *mut c_void,
+        ) -> *mut c_char;
+    }
+    extern "C" fn report(ctx: *mut c_void, fraction: f64) -> bool {
+        use std::sync::atomic::Ordering;
+        // The synchronous native call never retains this borrowed pointer.
+        let progress = unsafe { &*ctx.cast::<media::Progress>() };
+        progress
+            .permille
+            .store((fraction * 1000.) as u32, Ordering::Relaxed);
+        !progress.cancelled.load(Ordering::Relaxed)
+    }
+    let path = media::string(&m.path)?;
+    unsafe {
+        answer::<i32>(fc_music_preview(
+            path.as_ptr(),
+            from,
+            report,
+            std::ptr::from_ref(progress).cast_mut().cast(),
+        ))?;
+    }
+    Ok(())
+}
+
 impl Drop for Player {
     fn drop(&mut self) {
         unsafe { fc_player_drop(self.0.as_ptr()) }
@@ -64,9 +99,9 @@ impl Player {
             )
         }
     }
-    pub fn load(&self, scene: Option<&Scene>, at: Ms, playing: bool) {
+    pub fn load(&self, scene: Option<&Scene>, at: Ms, play_until: Option<Ms>) {
         let raw = scene.map_or(std::ptr::null_mut(), |s| s.handle.as_ptr());
-        unsafe { fc_load(self.0.as_ptr(), raw, at, playing) }
+        unsafe { fc_load(self.0.as_ptr(), raw, at, play_until.is_some()) }
     }
     pub fn step_time(&self, fps: u32, duration: Ms, head: Ms, frames: i32) -> Ms {
         let picture = |at| unsafe { fc_video_time(self.0.as_ptr(), at, true) };
@@ -76,8 +111,13 @@ impl Player {
     pub fn seek(&self, at: Ms, exact: bool) {
         unsafe { fc_seek(self.0.as_ptr(), at, exact) }
     }
-    pub fn play(&self, on: bool) {
-        unsafe { fc_play(self.0.as_ptr(), on) }
+    // AVPlayer uses a prepared composition. The shared transport stops it
+    // at the out point. Only the Windows decoder opens new files as it goes.
+    pub fn play_until(&self, _end: Ms) {
+        unsafe { fc_play(self.0.as_ptr(), true) }
+    }
+    pub fn pause(&self) {
+        unsafe { fc_play(self.0.as_ptr(), false) }
     }
     pub fn rate(&self, speed: i8) {
         unsafe { fc_rate(self.0.as_ptr(), speed.into()) }

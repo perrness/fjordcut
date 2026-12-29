@@ -39,6 +39,14 @@ Drag a second video to the **Layers** row, hold Option while dropping on the tim
 - **B** splits the selected sound or layer, or the main clip. **Q** and **W** trim the start or end of the main clip. **↑** and **↓** jump between cuts. Use **+**, **−** and **⌘0** to zoom in, zoom out and fit the timeline.
 - Press **M** to add a note, move a marker to the playhead or copy times and notes. Click a marker to jump there, double-click to edit. **⇧↑** and **⇧↓** jump between markers.
 
+## Choose a soundtrack
+
+In a build from main, click **Find music** under the library. Search by mood, listen by clicking the waveform and choose **Similar** for alternatives. **Download** stores an MP3 in the Free To Use folder next to your project. Keep that folder with the film. Choose **Try in film**, compare with **A** and **B**, then press **Enter** to keep the song or **Esc** to cancel.
+
+You can also [ask the agent](MCP.md#find-music-for-a-movie) to choose music based on the footage, use several songs for a longer edit and cut to their beats. Enable Free To Use before **Share movie** in Claude Desktop. Music search and downloads need an internet connection. Editing and export work offline.
+
+For personal, non-commercial social posts, choose **Copy credits** when exporting. Paste the link, titles and artists in the post description to comply with the [free license](https://freetouse.com/license). The credits stay out of the picture.
+
 ## Fine-tune a grade
 
 The camera LUT runs first. **Basic** sets the look and sliders. **Wheels** gives separate color balance and level for Lift, Gamma, Gain and Offset. Drag inside the circle to tint that tonal region, below the wheel to change the level, or double-click to reset. Under **Curves** edit the master RGB curve and the red, green and blue channels. Click to add a point, drag it to adjust and right-click an interior point to remove it.

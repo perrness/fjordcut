@@ -32,6 +32,7 @@ pub(crate) fn read_audio<T>(
             "-map", "0:a:0", "-af", &filter, "-ar", "48000", "-ac", "2", "-f", "s16le",
         ],
         Some(progress),
+        m.music_source().as_ref(),
     )?;
     reader.consume(progress, consume)
 }
@@ -39,6 +40,7 @@ pub(crate) fn read_audio<T>(
 #[derive(Clone, Deserialize)]
 pub(super) struct Track {
     path: PathBuf,
+    song: Option<crate::music::MusicSource>,
     at_ms: Ms,
     in_ms: Ms,
     out_ms: Ms,
@@ -72,7 +74,7 @@ impl Track {
             (from - begin) * 48,
             (self.duration_ms - begin) * 48
         ));
-        Reader::start(
+        Reader::start_with_progress(
             &self.path,
             Kind::Audio,
             seek_us,
@@ -80,8 +82,102 @@ impl Track {
             &[
                 "-map", "0:a:0", "-af", &filter, "-ar", "48000", "-ac", "2", "-f", "f32le",
             ],
+            None,
+            self.song.as_ref(),
         )
     }
+}
+
+#[cfg(test)]
+fn test_song(folder: &Path) -> Result<Media> {
+    let path = folder.join("Øya i juni.mp3");
+    let status = formats::encoder()?
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-af",
+            "adelay=500:all=1",
+            "-c:a",
+            "libmp3lame",
+            "-metadata",
+            "title=TestAudio",
+        ])
+        .arg(&path)
+        .status()?;
+    ensure!(status.success(), "Could not generate test MP3");
+    crate::media::probe(&path)
+}
+
+#[cfg(test)]
+fn peak(pcm: &[f32]) -> f32 {
+    pcm.iter().map(|s| s.abs()).fold(0f32, f32::max)
+}
+
+#[cfg(test)]
+#[test]
+fn catalogue_preview_seeks_in_the_mp3_without_a_video_track() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let song = test_song(folder.path())?;
+    assert!(peak(&Mixer::song(&song, 0).chunk(120)?) < 0.001);
+    let pcm = Mixer::song(&song, 750).chunk(120)?;
+    assert_eq!(pcm.len(), 120 * 96);
+    assert!(
+        (0.03..0.09).contains(&peak(&pcm)),
+        "Expected half-volume tone"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn changing_the_second_song_during_playback_stops_at_the_join() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let song = test_song(folder.path())?;
+    let mut film = Project::new("Tur");
+    let video = folder.path().join("film.mp4");
+    std::fs::write(&video, [])?;
+    let clip = film.import(Media {
+        path: video,
+        kind: Kind::Video,
+        has_audio: false,
+        width: 320,
+        height: 180,
+        fps: 30.,
+        ..song.clone()
+    });
+    film.append(clip, 0, None)?;
+    let first = film.import(song.clone());
+    let next = folder.path().join("Ny låt.mp3");
+    std::fs::copy(&song.path, &next)?;
+    let second = film.import(Media {
+        path: next.clone(),
+        freetouse: Some(crate::music::Credit {
+            track_id: "a8b1287b-292b-48ea-ab9c-000000000001".into(),
+            title: "Ny låt".into(),
+            artists: "Åse".into(),
+        }),
+        ..song
+    });
+    film.add_sound(first, 0, 750, Some(870))?;
+    film.add_sound(second, 120, 750, Some(870))?;
+    let scene = Scene::new(&film, 480, false)?;
+    let mut mixer = Mixer::new(&scene, 0);
+    assert!(peak(&mixer.chunk(120)?) > 0.03);
+    // Alter only the ID3 metadata. The replacement is still a valid MP3.
+    let mut replacement = std::fs::read(&next)?;
+    assert!(replacement.starts_with(b"ID3"));
+    let tag = replacement
+        .windows(9)
+        .position(|w| w == b"TestAudio")
+        .unwrap();
+    replacement[tag] = b'F';
+    std::fs::write(&next, replacement)?;
+    let err = mixer.chunk(120).err().context("Played a replacement MP3")?;
+    assert!(err.to_string().contains("Ny låt"));
+    assert!(Mixer::new(&scene, 120).chunk(100).is_err());
+    Ok(())
 }
 
 /// Bounded streaming mix. Only simultaneously audible tracks need a decoder,
@@ -94,6 +190,23 @@ pub(crate) struct Mixer {
 }
 
 impl Mixer {
+    pub(crate) fn song(m: &Media, from: Ms) -> Self {
+        Self::from_tracks(
+            vec![Track {
+                path: m.path.clone(),
+                song: m.music_source(),
+                at_ms: 0,
+                in_ms: 0,
+                out_ms: m.duration_ms,
+                duration_ms: m.duration_ms,
+                volume: 0.5,
+                fade_in_ms: 0,
+                fade_out_ms: 0,
+            }],
+            from,
+        )
+    }
+
     pub(crate) fn new(scene: &Scene, start: Ms) -> Self {
         Self::from_tracks(scene.0.edit.audio.clone(), start)
     }

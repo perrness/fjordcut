@@ -96,6 +96,18 @@ For å la intervjulyden fortsette over et detaljbilde, legg detaljbildet på et 
 
 Importer egen musikk eller lyd du har rett til å bruke. Lydfiler på minst ett minutt havner først under Musikk. Høyreklikk på et kort for å bytte kategori. Kategoriene følger filen overalt i prosjektet.
 
+### Finn gratis musikk
+
+Velg Finn musikk nederst i biblioteket eller Tidslinje → Finn musikk. Bla i gratislåtene fra Free To Use, velg en stemning eller søk på engelsk etter for eksempel «ambient». Rull ned for å hente flere treff. Trykk på en låt for å lytte eller sette på pause. Klikk i lydbølgen for å hoppe i låten. Lignende finner flere låter i samme stil.
+
+Prøvelytting endrer ingenting i prosjektet. Velg Last ned for å lagre en MP3 i mappen Free To Use ved siden av .fjord-filen. Låten vises under Musikk. Har du bilder på tidslinjen, kan du velge Prøv i film og deretter Enter for å beholde valget. Du kan angre importen. Filen blir liggende slik at du kan gjøre om.
+
+Søk og låt-ID sendes til Free To Use. Opptak sendes ikke til musikktjenesten. Du trenger nett for å finne og hente låter. Når de er lagret, kan du redigere og eksportere uten nett. Ta med musikkmappen når du flytter prosjektet.
+
+Hvis Fjordcut melder at en låt er endret, velg Finn originaler og pek på mappen med den opprinnelige MP3-filen. Har du gitt filen nytt navn, høyreklikker du på låten i biblioteket og velger Koble til original.
+
+Gratislisensen gjelder egne, ikke-kommersielle innlegg i sosiale medier med kreditering i beskrivelsen. Se Vilkår i musikkvinduet. Høyreklikk på en nedlastet låt i biblioteket for å kopiere krediteringen.
+
 ### Sammenlign to mikser
 
 Sett spillehodet der musikken skal begynne. Du kan også avgrense en ny låt med I og O. Trykk U og velg en lydfil. Låtstart bestemmer hvor i selve låten avspillingen begynner. Juster volumet i samme panel.
@@ -144,6 +156,8 @@ Etter at du har flyttet Fjordcut eller fått en ny versjon av utvidelsen, kan de
 
 Velg Del film i Fjordcut. Lukk panelet og spør Claude «Kan du lage en grovklipp på 45 sekunder av filmen jeg deler fra Fjordcut?» Utvidelsen kan lese og redigere den delte filmen med mediene i biblioteket. Import og eksport gjør du i Fjordcut. Velg Stopp deling når du er ferdig. Delingen stopper også når du lukker eller bytter film. Hvis en annen app erstatter eller overskriver filmfilen, må du åpne og dele den på nytt.
 
+Vil du at Claude skal finne og laste ned musikk, huk av for Tillat musikksøk og nedlasting fra Free To Use før du velger Del film. Valget gjelder bare denne delingen. Stopp deling avbryter også pågående musikksøk og nedlastinger fra Claude.
+
 ### ChatGPT
 
 Velg Vis oppsett og trykk Koble til ved Codex. Velg Codex i ChatGPT-appen og åpne samme prosjektmappe i en ny lokal økt. Godkjenn Fjordcut og lim inn instruksen fra filmen. Bruk bare en mappe du stoler på. Codex får tilgang til hele mappen.
@@ -160,7 +174,9 @@ Bruk en klient du stoler på. Den kan sende tekst, filnavn, bilder og lydutdrag 
 
 Velg varighet, rytme og farger og kopier klippeoppdraget til klienten. Beskriv turen, hvilke scener som må være med, og hvilken stemning du vil ha. Be om en arbeidsversjon før større endringer og et bildeark før eksport.
 
-Vil du klippe til en låt, legg den på tidslinjen og merk den som Musikk før du kopierer oppdraget. Agenten kan bruke taktslag og endringer i energien fra akkurat den delen du har valgt. Har du lagt inn flere låter, si hvilken som skal styre rytmen.
+Har du ikke valgt musikk, kan du be agenten finne den i klippeoppdraget. Prøv «Finn stemningsfull musikk som passer fjellturen. La det være rolig i starten, bruk flere låter ved behov og klipp til takten. Demp musikken under tale.» Agenten kan se på utvalgte bilder, søke etter passende låter, hente dem til prosjektet og legge dem etter hverandre.
+
+Har du allerede valgt musikk, legg låtene på tidslinjen og merk dem som Musikk før du kopierer oppdraget. Agenten kan følge takten i den delen du har valgt av hver låt. Overlapper låtene, si hvilken som skal styre rytmen.
 
 Agenten kan undersøke lokale stikkprøver, velge kapitler og bygge en redigerbar film. Stikkprøver kan overse et kort øyeblikk eller et viktig ord. Sjekk historien, stemmene og rytmen selv.
 
@@ -207,6 +223,8 @@ Hvis filer er flyttet, trykk på prosjektnavnet og velg å finne manglende filer
 ## Eksport
 
 Trykk ⌘E. Sjekk format, størrelse og bildefrekvens. Velg et ledig filnavn med riktig endelse. Eksporten bruker en kopi av prosjektet slik det var da du startet. Du kan fortsette å klippe mens den arbeider.
+
+Har du brukt låter fra Free To Use, velg Kopier kreditering i eksportvinduet. Lim inn teksten med titler, artister og lenke i beskrivelsen når du deler filmen på YouTube, Instagram eller andre sosiale medier. Påminnelsen vises i Fjordcut. Den legges aldri på bildet. Låter som bare finnes i biblioteket, låter med volum null og lyd etter siste bilde er utelatt.
 
 ### Hvor skal filmen vises?
 

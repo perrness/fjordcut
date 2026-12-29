@@ -20,6 +20,7 @@ use std::{
 pub(super) struct Panel {
     chosen: bool,
     share: Option<Share>,
+    allow_music: bool,
     checked_share: Option<(Instant, FileStamp)>,
     pub(super) chatgpt: bool,
     pub(super) advanced: bool,
@@ -137,6 +138,7 @@ impl Editor {
 
     pub(super) fn stop_sharing(&mut self) {
         self.agents.share = None;
+        self.agents.allow_music = false;
         self.agents.checked_share = None;
         if let Some(store) = &mut self.store {
             store.shared = None;
@@ -188,7 +190,7 @@ impl Editor {
                 "The movie changed. Reopen it before sharing."
             )
         );
-        let share = Share::start(&store.path, self.saved_file_id)?;
+        let share = Share::start(&store.path, self.saved_file_id, self.agents.allow_music)?;
         store.shared = Some(share.grant.clone());
         self.agents.share = Some(share);
         Ok(())
@@ -257,6 +259,16 @@ impl Editor {
             },
         );
 
+        if project && !outside {
+            let _music = ui.add_enabled(!self.agents.sharing(), Checkbox::new(&mut self.agents.allow_music,
+                tr("Tillat musikksøk og nedlasting fra Free To Use", "Allow music search and downloads from Free To Use")))
+                .on_hover_text(tr(
+                    "Gjelder denne delingen. Søk sendes til Free To Use. Låtene lagres i en undermappe ved filmen.",
+                    "For this share only. Searches go to Free To Use. Songs are saved in a subfolder beside the movie."));
+            #[cfg(feature = "ui-test")]
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(Id::new("share-music"), _music.rect));
+        }
         let row = ui.allocate_space(vec2(ui.available_width(), 48.)).1;
         ui.painter().rect_filled(row, 8, RAISED);
         text(

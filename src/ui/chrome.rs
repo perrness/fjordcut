@@ -371,7 +371,7 @@ impl Editor {
                 s.stop_sharing();
                 s.store = None;
                 s.saved_project = None;
-                s.player.load(None, 0, false);
+                s.player.load(None, 0, None);
                 s.shown = false;
                 s.ctx
                     .send_viewport_cmd(ViewportCommand::Title("Fjordcut".into()));
@@ -1064,6 +1064,7 @@ impl Editor {
         let can_close = dialog != Dialog::Conflict;
         let can_close = can_close && self.updates.install != super::updates::Install::Installing;
         let title = match dialog {
+            Dialog::Catalog => tr("Finn musikk  ·  Free To Use", "Find music  ·  Free To Use"),
             Dialog::Export => tr("Eksporter film", "Export movie"),
             Dialog::Subtitles => tr("Lag undertekster", "Generate subtitles"),
             Dialog::Help => tr("Fjordcut-håndbok", "Fjordcut manual"),
@@ -1086,7 +1087,7 @@ impl Editor {
                     .stroke(Stroke::new(1., BORDER)),
             )
             .show(ctx, |ui| {
-                ui.set_width(if dialog == Dialog::Help {
+                ui.set_width(if matches!(dialog, Dialog::Help | Dialog::Catalog) {
                     754.
                 } else if matches!(
                     dialog,
@@ -1122,6 +1123,7 @@ impl Editor {
                 }
                 ui.add_space(7.);
                 match dialog {
+                    Dialog::Catalog => self.catalog_modal(ui),
                     Dialog::Help => self.help_modal(ui),
                     Dialog::Updates => self.updates_modal(ui),
                     Dialog::Project => self.project_modal(ui),
@@ -1327,6 +1329,20 @@ impl Editor {
                 Status::Complete { file } => {
                     ui.colored_label(ACCENT, tr("Filmen er klar.", "Your movie is ready."));
                     ui.label(file.path.display().to_string());
+                    if let Some(credits) = &job.music_credits {
+                        Frame::new().fill(RAISED).inner_margin(12).corner_radius(9).show(ui, |ui| {
+                            ui.colored_label(ACCENT, tr("Husk å kreditere musikken", "Remember to credit the music"));
+                            ui.label(tr(
+                                "Du har brukt musikk fra Free To Use. Lim inn dette i beskrivelsen når du deler på YouTube, Instagram eller andre sosiale medier.",
+                                "You used music from Free To Use. Paste these credits into the description when sharing on YouTube, Instagram or other social platforms."));
+                            ScrollArea::vertical().max_height(90.).show(ui, |ui| {
+                                ui.label(RichText::new(credits).color(SOFT).size(13.));
+                            });
+                            if btn(ui, i::COPY_SIMPLE, tr("Kopier kreditering", "Copy credits"), Btn::Primary) {
+                                ui.ctx().copy_text(credits.clone());
+                            }
+                        });
+                    }
                     let mut details = file.codec.label().to_string();
                     if !file.codec.audio_only() {
                         details.push_str(&format!("   ·   {} × {}", file.width, file.height));
@@ -1522,6 +1538,23 @@ impl Editor {
             ),
         };
         ui.label(RichText::new(note).color(SUB));
+        if let Some(credits) = self.p.music_credits(self.codec) {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr(
+                        "Husk kreditering i beskrivelsen",
+                        "Credit music in the description",
+                    ))
+                    .color(ACCENT),
+                );
+                if ui
+                    .button(tr("Kopier kreditering", "Copy credits"))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(credits);
+                }
+            });
+        }
         ui.add_space(9.);
         if btn(
             ui,
@@ -1540,13 +1573,10 @@ impl Editor {
                     .into_iter()
                     .next()
                 {
-                    s.render = Some(Job::start(
-                        s.p.clone(),
-                        s.resolution,
-                        s.codec,
-                        s.export_quality,
-                        path,
-                    )?);
+                    let job =
+                        Job::start(s.p.clone(), s.resolution, s.codec, s.export_quality, path)?;
+                    s.remind_credits = job.music_credits.is_some();
+                    s.render = Some(job);
                 }
                 Ok(())
             });

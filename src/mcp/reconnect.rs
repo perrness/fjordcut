@@ -35,7 +35,7 @@ impl Server {
                 .strip_prefix(&self.root)
                 .ok()
                 .and_then(|r| self.path(r, false).ok())
-                .is_some_and(|path| path == m.path && path.is_file())
+                .is_some_and(|path| path == m.path && relink::available(m))
         };
         let offline = p.media.iter().filter(missing).collect::<Vec<_>>();
         let n = offline.len();

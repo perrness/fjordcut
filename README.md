@@ -65,9 +65,13 @@ You can also ask a [connected agent](docs/MCP.md#tekst-samtalene) to “Add subt
 
 ### Compare music with the picture
 
-Press **U** to audition a local track. Choose where the song should start and set its volume. **A** plays the current mix and **B** previews the proposed change. Press **Enter** to apply or **Esc** to cancel. Import audio you have permission to use. The YouTube export preset saves a local file and does not connect to a music catalog.
+In a build from `main`, choose **Find music** to browse [Free To Use](https://freetouse.com/music). Filter by mood, click a waveform to listen, or try **Similar**. **Download** adds the MP3 to Music and saves it beside the project for offline editing. The online catalogue needs no account or key. Only free tracks are available.
 
-To [cut to music](docs/MCP.md#cut-to-music), put the song on the timeline and ask your connected agent to follow it. Fjordcut analyzes the selected audio locally and suggests beats, build-ups and changes in energy. The timing follows the song's trim and position.
+Choose **Try in film** or press **U** to audition a local track. Choose the start and set its volume. **A** plays the current mix and **B** previews the proposed change. Press **Enter** to apply or **Esc** to cancel.
+
+Ask your connected agent to [find music for a movie](docs/MCP.md#find-music-for-a-movie) or [cut to your selection](docs/MCP.md#cut-to-music). It can choose several songs for a long film. Fjordcut analyzes beats and energy locally using each song’s trim and position. For Claude Desktop, allow music search and downloads before sharing the movie.
+
+The [free license](https://freetouse.com/license) covers personal, non-commercial social posts with attribution. Use **Copy credits** at export and paste the result into the post description. Credits stay out of the video. Commercial apps that offer music discovery need separate rights under the [developer terms](https://freetouse.com/blog/royalty-free-music-api-for-the-apps-you-build).
 
 ## Color grading and DJI footage
 

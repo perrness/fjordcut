@@ -35,6 +35,50 @@ fn missing() -> &'static str {
 }
 
 impl Project {
+    // A shared path can point to a different recording in the destination's
+    // saved library. Merge credits only for a known match, keeping its local
+    // ID and category even if it was originally imported by hand.
+    fn pasted_source(&mut self, source: &Media) -> Result<Id> {
+        // Two movies can own separate downloads of the same song. Retain
+        // the destination's local file. Validation below checks that every
+        // pasted trim still fits its duration, including platform rounding.
+        if let Some(credit) = &source.freetouse
+            && let Some(local) = crate::music::catalog::imported(self, &credit.track_id)
+        {
+            ensure!(
+                source.sample.is_some() && local.sample == source.sample,
+                tr(
+                    "Filmen har en annen versjon av låten. Velg låten fra biblioteket.",
+                    "This movie has another version of the song. Choose it from the library."
+                )
+            );
+            return Ok(local.id);
+        }
+        let Some(old) = self.media.iter_mut().find(|m| m.path == source.path) else {
+            return Ok(self.import(source.clone()));
+        };
+        if old.freetouse.is_some() || source.freetouse.is_some() {
+            ensure!(
+                old.kind == source.kind
+                    && old.sample.is_some()
+                    && old.sample == source.sample
+                    && old
+                        .freetouse
+                        .as_ref()
+                        .zip(source.freetouse.as_ref())
+                        .is_none_or(|(a, b)| a.track_id == b.track_id),
+                tr(
+                    "Filmen bruker samme filsti til en annen låt. Koble til originalen før du limer inn.",
+                    "This movie uses the same path for a different song. Relink the original before pasting."
+                )
+            );
+            if old.freetouse.is_none() {
+                old.freetouse.clone_from(&source.freetouse);
+            }
+        }
+        Ok(old.id)
+    }
+
     pub fn remove_items(&mut self, ids: &[Id]) -> Result<()> {
         let set = selection(ids)?;
         let count = self.clips.iter().filter(|c| set.contains(&c.id)).count()
@@ -113,10 +157,25 @@ impl Bundle {
         self.start
     }
 
+    pub(crate) fn paste_in_editor(&self, p: &mut Project, at: Option<Ms>) -> Result<Vec<Id>> {
+        let (next, ids) = self.pasted(p, at.unwrap_or_else(|| self.duplicate_at(p)))?;
+        // Either library can supply the credit. Check the mapped sources
+        // before changing the editor state, including unsaved edits.
+        next.check_placements(&p.sounds)?;
+        *p = next;
+        Ok(ids)
+    }
+
     // If an item has been trimmed, faded, graded or mixed, retain those
     // choices. Video ripples, sound and graphics already in the film stay
     // at their timeline times. A failure leaves the destination untouched.
     pub fn paste(&self, p: &mut Project, at: Ms) -> Result<Vec<Id>> {
+        let (next, ids) = self.pasted(p, at)?;
+        *p = next;
+        Ok(ids)
+    }
+
+    fn pasted(&self, p: &Project, at: Ms) -> Result<(Project, Vec<Id>)> {
         let end = p.duration();
         ensure!(
             (0..=end).contains(&at) && (!self.clips.is_empty() || at < end || end == 0),
@@ -129,7 +188,7 @@ impl Bundle {
         let mut ids = Vec::new();
         let mut mapping = HashMap::new();
         for m in &self.media {
-            mapping.insert(m.id, next.import(m.clone()));
+            mapping.insert(m.id, next.pasted_source(m)?);
         }
         let lookup = |id: Id| {
             mapping
@@ -186,19 +245,21 @@ impl Bundle {
             let first = next.overlays.len() - self.overlays.len();
             crate::media::windows::place_layers(&mut next, |index, _| index >= first);
         }
-        *p = next;
-        Ok(ids)
+        Ok((next, ids))
     }
 
-    pub fn duplicate(&self, p: &mut Project) -> Result<Vec<Id>> {
+    fn duplicate_at(&self, p: &Project) -> Ms {
         // When a sound or title already reaches the end, place the copy
         // on another lane at its original time so it is still selectable.
-        let at = if self.clips.is_empty() && self.after >= p.duration() {
+        if self.clips.is_empty() && self.after >= p.duration() {
             self.start
         } else {
             self.after
-        };
-        self.paste(p, at)
+        }
+    }
+
+    pub fn duplicate(&self, p: &mut Project) -> Result<Vec<Id>> {
+        self.paste(p, self.duplicate_at(p))
     }
 
     pub fn paste_grade(&self, p: &mut Project, ids: &[Id]) -> Result<()> {

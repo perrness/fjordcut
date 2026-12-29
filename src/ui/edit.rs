@@ -155,13 +155,14 @@ impl Editor {
             }
             Action::Duplicate | Action::Paste => {
                 let created = if matches!(action, Action::Duplicate) {
-                    Bundle::capture(&self.p, &ids)?.duplicate(&mut self.p)?
+                    Bundle::capture(&self.p, &ids)?.paste_in_editor(&mut self.p, None)?
                 } else {
-                    self.clipboard
+                    let bundle = self
+                        .clipboard
                         .saved
                         .as_ref()
-                        .context(tr("Kopier et klipp først", "Copy a clip first"))?
-                        .paste(&mut self.p, self.head)?
+                        .context(tr("Kopier et klipp først", "Copy a clip first"))?;
+                    bundle.paste_in_editor(&mut self.p, Some(self.head))?
                 };
                 self.choose(created, true);
                 self.change(true);

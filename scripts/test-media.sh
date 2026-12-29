@@ -45,6 +45,7 @@ if [[ "${SDK_TEST:-0}" = 1 ]]; then
 fi
 if [[ "${UI_TEST:-0}" = 1 ]]; then
     cargo build --locked --release --features ui-test
+    FJORDCUT_FFMPEG="$FFMPEG" python3 tests/catalog.py "$target/release/fjordcut" "$dir"
     FJORDCUT_FFMPEG="$FFMPEG" python3 tests/agents.py "$target/release/fjordcut" "$dir"
     if [[ "${SPEECH_TEST:-0}" = 1 ]]; then
         scripts/build-speech.sh

@@ -99,6 +99,16 @@ pub struct Store {
     pub(crate) shared: Option<Grant>,
 }
 
+struct EditLock(File);
+
+impl Drop for EditLock {
+    fn drop(&mut self) {
+        // A concurrently starting download or decoder may still hold a
+        // copy of this descriptor. End the lock with the edit itself.
+        let _ = self.0.unlock();
+    }
+}
+
 struct Source {
     inode: u64,
     file_id: u64,
@@ -155,7 +165,7 @@ impl Store {
         Ok(store)
     }
 
-    fn lock(&self) -> Result<File> {
+    fn lock(&self) -> Result<EditLock> {
         let lock = self.path.with_extension("fjord.lock");
         let file = crate::files::regular(
             &lock,
@@ -169,7 +179,7 @@ impl Store {
             "Prosjektet er i bruk akkurat nå. Prøv igjen.",
             "The project is busy. Please try again.",
         ))?;
-        Ok(file)
+        Ok(EditLock(file))
     }
 
     fn source(&self) -> Result<Source> {
@@ -256,10 +266,15 @@ impl Store {
             undo: vec![],
             redo: vec![],
         };
-        self.write(doc, true)
+        self.write(doc, true, None)
     }
 
-    fn write(&self, mut doc: Document, create: bool) -> Result<Snapshot> {
+    fn write(
+        &self,
+        mut doc: Document,
+        create: bool,
+        publish: Option<&dyn Fn() -> Result<()>>,
+    ) -> Result<Snapshot> {
         doc.project.validate()?;
         doc.format = FORMAT;
         for entry in doc.undo.iter_mut().chain(&mut doc.redo) {
@@ -298,22 +313,39 @@ impl Store {
                 "Kan ikke opprette prosjektet. Velg et nytt filnavn.",
                 "Could not create the project. Choose a new file name.",
             ))?;
-        } else if let Some(grant) = &self.shared {
-            // History, validation and syncing may take time. Recheck the
-            // actual file under the same lock that serializes Stop sharing.
-            grant.commit(previous, doc.file_id, || {
-                let before = self.stamp().context("Missing shared movie")?;
+            return Ok(doc.snapshot());
+        }
+        let commit = || {
+            // Recheck after preparing the edit and again after syncing a
+            // song. A restore outside Fjordcut ignores our sibling lock.
+            if self.shared.is_some() || publish.is_some() {
+                let replaced = tr("Filmen er byttet ut.", "The movie was replaced.");
+                let before = self.stamp().context(replaced)?;
+                if let Some(grant) = &self.shared {
+                    ensure!(
+                        crate::files::canonical(&self.path)? == grant.project,
+                        replaced
+                    );
+                }
                 ensure!(
-                    crate::files::canonical(&self.path)? == grant.project
-                        && self.source()?.file_id == previous
-                        && self.stamp() == Some(before),
-                    tr("Filmen er byttet ut.", "The movie was replaced.")
+                    self.source()?.file_id == previous && self.stamp() == Some(before),
+                    replaced
                 );
-                tmp.persist(&self.path)?;
-                Ok(())
-            })?;
-        } else {
+                if let Some(publish) = publish {
+                    publish()?;
+                    ensure!(
+                        self.source()?.file_id == previous && self.stamp() == Some(before),
+                        replaced
+                    );
+                }
+            }
             tmp.persist(&self.path)?;
+            Ok(())
+        };
+        if let Some(grant) = &self.shared {
+            grant.commit(previous, doc.file_id, commit)?;
+        } else {
+            commit()?;
         }
         Ok(doc.snapshot())
     }
@@ -351,11 +383,26 @@ impl Store {
         original: Option<&Project>,
         next: Project,
     ) -> Result<Snapshot> {
+        self.save_with_media(expected, original, next, None)
+    }
+
+    // Publish a prepared local source only after revision, project contents
+    // and any live desktop grant have passed their final checks.
+    pub(crate) fn save_with_media(
+        &self,
+        expected: u64,
+        original: Option<&Project>,
+        next: Project,
+        publish: Option<&dyn Fn() -> Result<()>>,
+    ) -> Result<Snapshot> {
         let _lock = self.lock()?;
         let mut doc = self.checked(expected, original)?;
         if next == doc.project {
             return Ok(doc.snapshot());
         }
+        // Compare with the locked revision for every edit, including comment
+        // replies. No history or reply is committed if a song was replaced.
+        next.check_placements(&doc.project.sounds)?;
         doc.undo.push(HistoryEntry::pack(&doc.project)?);
         if doc.undo.len() > MAX_HISTORY {
             doc.undo.remove(0);
@@ -363,7 +410,7 @@ impl Store {
         doc.redo.clear();
         doc.project = next;
         doc.advance()?;
-        self.write(doc, false)
+        self.write(doc, false, publish)
     }
 
     pub fn history(
@@ -402,7 +449,7 @@ impl Store {
         to.push(HistoryEntry::pack(&doc.project)?);
         doc.project = restored;
         doc.advance()?;
-        self.write(doc, false)
+        self.write(doc, false, None)
     }
 }
 
@@ -430,6 +477,52 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_descriptor_held_by_a_starting_worker_does_not_extend_the_edit_lock() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(&dir.path().join("Film.fjord"))?;
+        let edit = store.lock()?;
+        // A child starting during a save can briefly hold a duplicate
+        // descriptor until close-on-exec, even when it does no project I/O.
+        let inherited = edit.0.try_clone()?;
+        assert!(store.lock().is_err());
+        drop(edit);
+        let _next = store.lock()?;
+        drop(inherited);
+        Ok(())
+    }
+
+    #[test]
+    fn a_restore_during_music_import_survives_the_shared_save() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = crate::files::canonical(dir.path())?;
+        let store = Store::new(&root.join("Film.fjord"))?;
+        let original = store.create(Project::new("Original"))?;
+        let other = Store::new(&root.join("Copy.fjord"))?;
+        other.create(Project::new("Restored"))?;
+        let share = crate::agents::share::Share::start_with_music(
+            &root.join("state"),
+            &store.path,
+            original.file_id,
+            true,
+        )?;
+        let shared = Store::shared(&share.grant)?;
+        let restore = || {
+            std::fs::copy(&other.path, &store.path)?;
+            Ok(())
+        };
+        let result = shared.save_with_media(
+            1,
+            Some(&original.project),
+            Project::new("Song"),
+            Some(&restore),
+        );
+        assert!(result.is_err());
+        assert_eq!(store.load()?.project.name, "Restored");
+        Ok(())
+    }
 
     #[test]
     fn guarded_review_and_undo_preserve_a_same_revision_restore() -> Result<()> {

@@ -172,6 +172,38 @@ def run(exe):
         undo = c.call("undo_redo", project=project, revision=saved["revision"])
         plan["revision"] = undo["revision"]
         reject(c, "assemble_vlog", **plan, rhythm=timing)
+
+        # Plan the soundtrack before any video is on the timeline. The second
+        # recording has its own beat map and is trimmed to the target.
+        seq = dict(project=project, revision=undo["revision"])
+        sequence = dict(op="music_sequence", media_ids=[2, 3], duration_ms=20400)
+        reject(c, "edit_timeline", **seq, edits=[sequence])  # occupied
+        music = c.call("edit_timeline", **seq, edits=[dict(op="remove", id=sound), sequence])
+        ids = music["groups"]["1"]
+        seq["revision"] = music["revision"]
+        assert len(ids) == 2
+        for invalid in [[], ids[::-1], ids * 2, [ids[0], 999]]:
+            reject(c, tool, **seq, sound_ids=invalid)
+        both = c.call(tool, **seq, sound_ids=ids, wait_ms=20000)
+        assert [t["sound_id"] for t in both["tracks"]] == ids
+        assert [t["end_ms"] for t in both["tracks"]] == [12000, 20400]
+        second = c.call(tool, analysis_id=both["analysis_id"], track_index=1)
+        assert second["duration_ms"] == 8400 and second["beats_ms"][0] == 12130
+        reject(c, tool, analysis_id=both["analysis_id"], track_index=2)
+        mix = c.call("assemble_vlog", **seq, scan_id=sid, target_ms=20400, shot_ms=1700,
+                     dry_run=True, details=True, rhythm=dict(analysis_id=both["analysis_id"], varied=False))
+        cuts = list(itertools.accumulate(s["out_ms"] - s["in_ms"] for s in mix["shots"]))
+        assert cuts[6] == 12000 and cuts[-1] == 20400, cuts
+        assert all(t in both["beats_ms"] for t in cuts[:6]), cuts
+        assert all(t in second["beats_ms"] for t in cuts[7:-1]), cuts
+        joined = c.call("assemble_vlog", **seq, draft_id=mix["draft_id"])
+        assert joined["music"]["aligned_cuts"] == 11
+        tracks = c.call("get_project", project=project, track="sounds")["sounds"]
+        assert [t["id"] for t in tracks] == ids and tracks[1]["out_ms"] == 8400
+        back = c.call("undo_redo", project=project, revision=joined["revision"])
+        undo = c.call("undo_redo", project=project, revision=back["revision"])
+        plan["revision"] = undo["revision"]
+        print("Pass: two songs, one cut at the join, both beat maps, trimmed ending and undo.")
         timing["analysis_id"] = c.call(tool, project=project, sound_id=sound, wait_ms=20000)["analysis_id"]
         draft = c.call("assemble_vlog", **plan, rhythm=timing)
         shutil.copyfile(root / "long.wav", root / "pulse.wav")

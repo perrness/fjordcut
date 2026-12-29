@@ -23,6 +23,10 @@ The executable includes the following libraries. The license texts and patent no
 
 The Windows package includes the LLVM, MinGW-w64 and winpthreads notices under Licenses. Apple frameworks are supplied by the operating system. Software licenses do not provide blanket permission for patented technologies, music, video, camera profiles or other third-party content.
 
+## Optional music catalogue
+
+Fjordcut uses the [Free To Use API](https://freetouse.com/api) when you browse or download music. No catalogue recordings are bundled. The [Free To Use License](https://freetouse.com/license) covers the selected tracks separately. For personal, non-commercial social posts, include the titles, artists and source link from **Copy credits** in the description. Commercial apps and commercial content need separate rights. See the [developer guidance](https://freetouse.com/blog/royalty-free-music-api-for-the-apps-you-build).
+
 ## Local speech recognition
 
 The application runs [whisper.cpp 1.9.6](https://github.com/ggml-org/whisper.cpp/tree/v1.9.6) as a separate executable. The bundle includes its license and dependency notices in Licenses/whisper.cpp-LICENSE.txt.

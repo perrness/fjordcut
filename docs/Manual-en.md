@@ -96,6 +96,18 @@ To let interview audio continue over a detail shot, put the detail on a layer an
 
 Import music and sounds that you have permission to use. Audio files of at least one minute start in Music. Right-click a card to change its category throughout the project.
 
+### Find free music
+
+Choose Find music at the bottom of the library or Timeline → Find Music. Browse free songs from Free To Use, choose a mood or search for a term such as “ambient”. Scroll for more results. Click a song to play or pause. Click the waveform to jump to another part. Choose Similar to find songs in the same style.
+
+Listening leaves the project unchanged. Choose Download to save an MP3 in the Free To Use folder beside your .fjord file and add it to Music. If you have video on the timeline, choose Try in film and press Enter to keep your choice. Undoing the import leaves the file available for Redo.
+
+Search terms and track IDs go to Free To Use. Your footage stays off the music service. Browsing and downloading need an internet connection. You can edit and export downloaded music offline. Keep the music folder with the project when you move it.
+
+If Fjordcut reports that a song changed, choose Locate originals and select the folder with the original MP3. If you renamed the file, right-click the track in the library and choose Relink original.
+
+The free license covers personal, non-commercial social posts with credit in the description. See Terms in the music browser. Right-click a downloaded track in your library to copy its credit.
+
 ### Compare two mixes
 
 Place the playhead where the music should begin. You can also mark the boundaries of a new song with I and O. Press U and pick an audio file. Song in sets the starting point within the music. Adjust volume in the same panel.
@@ -144,6 +156,8 @@ If you see Update extension after moving Fjordcut or getting a newer version, cl
 
 Choose Share movie in Fjordcut. Close the panel and ask Claude “Can you make a 45-second rough cut of the movie I’m sharing from Fjordcut?” The extension can read and edit the shared movie using its library. Import and export in Fjordcut. Choose Stop sharing when you’re done. Closing or switching movies also stops sharing. If another app replaces or overwrites the movie file, reopen it and share it again.
 
+For Claude to find and download music, check Allow music search and downloads from Free To Use before you choose Share movie. This setting applies to this share only. Stop sharing also cancels Claude’s active music searches and downloads.
+
 ### ChatGPT
 
 Click Show setup and then Connect next to Codex. Select Codex in the ChatGPT desktop app and open the same project folder in a new local session. Approve Fjordcut and paste the prompt from your movie. Only use a folder you trust. Codex gets access to the whole folder.
@@ -160,7 +174,9 @@ Use a client you trust. It can send text, file names, frames and audio clips to 
 
 Choose duration, pacing and colors and copy the editing brief to your client. Describe the trip, essential scenes and atmosphere. Ask for a named version before major changes and a contact sheet before export.
 
-To cut to a song, put it on the timeline and mark it as Music before copying the brief. The agent can use beats and energy changes from the part you selected. If you added several songs, say which one should set the pace.
+If you have yet to choose music, ask the agent to find it in the editing brief. Try “Find atmospheric music that fits the mountain hike. Start gently, use more songs as needed and cut to the beat. Lower the music under speech.” The agent can look at selected frames, search for suitable songs, download them and place them in order.
+
+If you already chose the music, put the songs on the timeline and mark them as Music before copying the brief. The agent can follow the beats in the part you selected from each song. If songs overlap, indicate which should set the pace.
 
 Your agent can inspect local samples, choose chapters and build an editable movie. Sampling can miss brief moments or important words. Review the story, dialogue and rhythm yourself.
 
@@ -207,6 +223,8 @@ If files have moved, click the project name and find missing files. Check the ma
 ## Export
 
 Press ⌘E. Check the format, dimensions and frame rate. Pick an unused filename with the correct extension. Export uses a snapshot from the moment you start, so you can continue editing while it runs.
+
+If you used songs from Free To Use, choose Copy credits in the export window. Paste the titles, artists and link in the description when posting to YouTube, Instagram or another social platform. The reminder appears in Fjordcut and stays out of the picture. Library-only tracks, tracks at zero volume and audio after the last frame are excluded.
 
 ### Where will people watch?
 

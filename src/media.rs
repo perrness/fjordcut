@@ -301,7 +301,10 @@ pub fn thumbnail(m: &Media, at: Ms, width: u32) -> Result<String> {
 }
 
 pub fn waveform(m: &Media) -> Result<Vec<f32>> {
-    audio_profile(m, false)
+    m.check_music_source()?;
+    let peaks = audio_profile(m, false)?;
+    m.check_music_source()?;
+    Ok(peaks)
 }
 
 pub(crate) fn envelope(m: &Media) -> Result<Vec<f32>> {
@@ -544,7 +547,12 @@ fn plan_with(
         let duration = a.duration().min(end - a.at_ms);
         limit_span(&mut item, duration, a.fade_in_ms, a.fade_out_ms);
         item["out_ms"] = json!(a.in_ms + duration);
-        item["path"] = json!(locate(p.media(a.media)?)?);
+        let source = p.media(a.media)?;
+        item["path"] = json!(locate(source)?);
+        #[cfg(windows)]
+        if let Some(song) = source.music_source() {
+            item["song"] = json!(song);
+        }
         audio.push(item);
     }
     let overlays = overlays(p, bypass, &mut grades, &mut tables, locate)?;
@@ -1159,6 +1167,9 @@ pub fn export_with_quality(
     progress.check()?;
     let bytes = output.metadata()?.len();
     ensure!(bytes > 0, tr("Tom eksportfil", "Empty export file"));
+    // A source can be replaced during a long render. Never publish it with
+    // the frozen revision's credits if the recording no longer matches.
+    p.check_export_music(codec)?;
     #[cfg(windows)]
     windows::publish(&output, dest)?;
     #[cfg(not(windows))]
@@ -1202,6 +1213,7 @@ mod tests {
             fps: 60.,
             has_audio: true,
             music: false,
+            freetouse: None,
             prepared: false,
             sample: None,
         });

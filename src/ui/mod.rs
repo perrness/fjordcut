@@ -1,5 +1,8 @@
 mod agents;
 mod brief;
+mod catalog;
+#[cfg(feature = "ui-test")]
+mod catalog_test;
 mod chrome;
 mod edit;
 mod grading;
@@ -96,6 +99,7 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Dialog {
+    Catalog,
     Export,
     Subtitles,
     Help,
@@ -119,6 +123,8 @@ enum Tab {
 struct Editor {
     #[cfg(feature = "ui-test")]
     test: smoke::Test,
+    #[cfg(feature = "ui-test")]
+    catalog_test: Option<catalog_test::Test>,
     ctx: Context,
     #[cfg(not(windows))]
     menu_state: Option<(bool, u64)>,
@@ -164,6 +170,7 @@ struct Editor {
     notes: markers::Notes,
     review: review::Review,
     music: Option<music::Panel>,
+    catalog: Option<catalog::Browser>,
     guide: guide::Guide,
     links: reconnect::Links,
     show_links: bool,
@@ -190,6 +197,7 @@ struct Editor {
     rail: timeline::Rail,
     prefs: Preferences,
     render: Option<Job>,
+    remind_credits: bool,
     resolution: Resolution,
     codec: Codec,
     container: &'static str,
@@ -290,6 +298,8 @@ impl Editor {
         let mut s = Self {
             #[cfg(feature = "ui-test")]
             test: smoke::Test::new(),
+            #[cfg(feature = "ui-test")]
+            catalog_test: catalog_test::Test::new(),
             ctx: ctx.clone(),
             #[cfg(not(windows))]
             menu_state: None,
@@ -335,6 +345,7 @@ impl Editor {
             notes: Default::default(),
             review: Default::default(),
             music: None,
+            catalog: None,
             guide: Default::default(),
             links: Default::default(),
             show_links: false,
@@ -361,6 +372,7 @@ impl Editor {
             rail: Default::default(),
             prefs,
             render: None,
+            remind_credits: false,
             resolution: Resolution::FullHd,
             codec: Codec::H264,
             container: "mp4",
@@ -376,6 +388,28 @@ impl Editor {
             s.error(e);
         }
         Ok(s)
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn save_shot(ctx: &Context, path: &Path) -> bool {
+        if let Some(image) = ctx.input(|i| {
+            i.events.iter().find_map(|event| match event {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        }) {
+            let pixels: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
+            image::save_buffer(
+                path,
+                &pixels,
+                image.width() as u32,
+                image.height() as u32,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+            return true;
+        }
+        false
     }
 
     fn switch_language(&mut self) {
@@ -419,7 +453,8 @@ impl Editor {
     fn use_project(&mut self, store: Store, snap: Snapshot) {
         self.remember_position(true);
         self.music = None;
-        self.player.load(None, 0, false);
+        self.catalog = None;
+        self.player.load(None, 0, None);
         self.playing = false;
         self.transport = Default::default();
         self.search_requested = false;
@@ -807,7 +842,8 @@ impl Editor {
                                 self.trim_source.unwrap_or_else(|| {
                                     self.head.min((self.p.duration() - 1).max(0))
                                 }),
-                                self.playing && self.transport.rate >= 0,
+                                (self.playing && self.transport.rate >= 0)
+                                    .then(|| self.playback_end()),
                             );
                             if self.playing && self.transport.rate > 1 {
                                 self.player.rate(self.transport.rate);
@@ -817,6 +853,7 @@ impl Editor {
                         }
                         Err(e) => {
                             self.pause();
+                            self.player.load(None, 0, None);
                             self.shown = false;
                             self.preview_error = Some(format!("{e:#}"));
                         }
@@ -985,7 +1022,7 @@ impl Editor {
         if !self.loading {
             self.shown = false;
             self.pause();
-            self.player.load(None, 0, false);
+            self.player.load(None, 0, None);
         }
         self.preview_error = None;
     }
@@ -1000,7 +1037,7 @@ impl Editor {
             panel.pending = false;
         }
         if self.playing {
-            self.player.play(false);
+            self.player.pause();
             self.playing = false;
         }
     }
@@ -1020,8 +1057,11 @@ impl Editor {
         if self.head >= self.p.duration() - 5 {
             self.seek(0, true);
         }
+        if !self.can_play_audio(self.p.duration()) {
+            return;
+        }
         self.playing = true;
-        self.player.play(true);
+        self.player.play_until(self.p.duration());
     }
 
     fn seek(&mut self, at: Ms, exact: bool) {
@@ -1061,7 +1101,9 @@ impl Editor {
             .selected
             .filter(|id| self.extra.is_empty() && !self.p.clips.iter().any(|c| c.id == *id));
         let result = if let Some(id) = side_item {
-            self.p.split_item(id, self.head)
+            self.p
+                .check_item_music(id)
+                .and_then(|()| self.p.split_item(id, self.head))
         } else {
             self.p.split(self.head)
         };
@@ -1366,6 +1408,20 @@ impl Editor {
             self.updates.start(&self.workers);
         }
         self.poll_review(ctx);
+        if self.remind_credits
+            && let Some(job) = &self.render
+            && !job.running()
+        {
+            self.remind_credits = false;
+            if self.dialog != Some(Dialog::Export)
+                && matches!(job.status(), Status::Complete { .. })
+            {
+                self.notify(tr(
+                    "Filmen er klar. Velg Ferdig for å kopiere krediteringen til beskrivelsen.",
+                    "Movie ready. Choose Done to copy the music credits for your description.",
+                ));
+            }
+        }
         if self.show_links && self.dialog.is_none() && !self.pointer_busy() {
             self.show_links = false;
             self.show_dialog(Dialog::Links);
@@ -1410,8 +1466,13 @@ impl eframe::App for Editor {
 
     fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
         self.menu_input(input);
-        #[cfg(all(feature = "ui-test", not(windows)))]
-        self.test_input(_ctx, input);
+        #[cfg(feature = "ui-test")]
+        if let Some(test) = &mut self.catalog_test {
+            test.input(_ctx, input);
+        } else {
+            #[cfg(not(windows))]
+            self.test_input(_ctx, input);
+        }
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
@@ -1439,6 +1500,9 @@ impl eframe::App for Editor {
             });
         self.subtitles
             .update(self.dialog == Some(Dialog::Subtitles));
+        if self.dialog != Some(Dialog::Catalog) {
+            self.catalog = None;
+        }
         #[cfg(not(windows))]
         {
             let covered = egui::Popup::is_any_open(ctx)
@@ -1455,7 +1519,12 @@ impl eframe::App for Editor {
         #[cfg(not(windows))]
         self.update_menus(ctx);
         #[cfg(feature = "ui-test")]
-        self.ui_test(ctx);
+        if let Some(mut test) = self.catalog_test.take() {
+            self.test_catalog(ctx, &mut test);
+            self.catalog_test = Some(test);
+        } else {
+            self.ui_test(ctx);
+        }
         if self.dirty
             && !ctx.input(|i| i.pointer.any_down())
             && self.dialog != Some(Dialog::Conflict)

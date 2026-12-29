@@ -29,7 +29,7 @@ impl Links {
         }
         let missing = sources
             .iter()
-            .filter(|m| !m.path.is_absolute() || !m.path.is_file())
+            .filter(|m| !relink::available(m))
             .collect::<Vec<_>>();
         let found = relink::folder(&missing, &target, |path| Ok(crate::files::canonical(path)?))?;
         let pending = missing

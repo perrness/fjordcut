@@ -15,6 +15,40 @@ pub(super) struct Transport {
 }
 
 impl Editor {
+    fn can_play_scene(&mut self) -> bool {
+        if !self.loading
+            && !self.shown
+            && let Some(error) = self.preview_error.clone()
+        {
+            self.pause();
+            self.error(error);
+            return false;
+        }
+        true
+    }
+
+    // A file can be replaced while the prepared scene is paused. Check
+    // the part about to play before telling either native player to start.
+    pub(super) fn can_play_audio(&mut self, until: Ms) -> bool {
+        if !self.can_play_scene() {
+            return false;
+        }
+        if let Err(error) = self.p.check_music(self.head..until) {
+            self.pause();
+            self.error(error);
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn playback_end(&self) -> Ms {
+        self.transport
+            .range
+            .map(|(_, end, _)| end)
+            .or_else(|| self.music.as_ref().map(|panel| panel.until))
+            .unwrap_or_else(|| self.p.duration())
+    }
+
     pub(super) fn shuttle(&mut self, forward: bool) {
         let end = self.p.duration();
         if end == 0 {
@@ -33,10 +67,16 @@ impl Editor {
             if self.head >= end - 5 {
                 self.seek(0, true);
             }
+            if !self.can_play_audio(end) {
+                return;
+            }
             self.playing = true;
             self.player.rate(speed);
         } else {
             self.pause();
+            if !self.can_play_scene() {
+                return;
+            }
             self.playing = true;
             if self.head <= 0 {
                 self.head = end;
@@ -70,10 +110,13 @@ impl Editor {
             }
         };
         self.seek(a, true);
+        if !self.can_play_audio(b) {
+            return;
+        }
         self.rail.follow = true;
         self.playing = true;
         self.transport.range = Some((a, b, repeat));
-        self.player.play(true);
+        self.player.play_until(b);
         self.notify(if repeat {
             tr(
                 "Gjenta utvalget   ·   K for å stoppe",
@@ -103,8 +146,11 @@ impl Editor {
         {
             if repeat && b <= end {
                 self.head = a;
+                if !self.can_play_audio(b) {
+                    return;
+                }
                 self.player.seek(a, true);
-                self.player.play(true);
+                self.player.play_until(b);
             } else {
                 self.seek(b, true);
             }

@@ -2,6 +2,26 @@
 
 extern void fc_menu_window(NSWindow *window);
 
+// Browse a song independently of the movie, even on an empty timeline.
+// The catalogue worker owns the file and stops this player on dismissal.
+char *fc_music_preview(const char *path, int64_t from, FCProgress report, void *ctx) {
+    @autoreleasepool {
+        NSError *error = nil;
+        NSURL *url = [NSURL fileURLWithPath:String(path)];
+        AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:&error];
+        if (!player) return Failure(error.localizedDescription);
+        player.volume = 0.5;
+        player.currentTime = from / 1000.0;
+        if (!report(ctx, player.currentTime / player.duration)) return Answer(@0);
+        if (![player play]) return Failure(FCText("Kan ikke spille låten","Cannot play this song"));
+        while (player.playing && report(ctx, player.currentTime / player.duration)) {
+            [NSThread sleepForTimeInterval:0.025];
+        }
+        [player stop];
+        return Answer(@0);
+    }
+}
+
 // Playback gets its own hardware-backed layer. No decoded 4K frame crosses
 // the Rust UI boundary. Mouse events go to the editor below the overlay.
 @interface FCVideoView : NSView

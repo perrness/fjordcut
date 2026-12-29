@@ -20,7 +20,7 @@ async def run(binary, root):
             assert info.serverInfo.name=="fjordcut"
             tools = (await session.list_tools()).tools
             schemas={tool.name:tool.inputSchema for tool in tools}
-            assert len(schemas)==25
+            assert len(schemas)==27
             for schema in schemas.values():
                 Draft202012Validator.check_schema(schema)
 

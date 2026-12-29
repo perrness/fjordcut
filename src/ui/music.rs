@@ -59,6 +59,11 @@ impl Editor {
             self.close_music(true);
             return Ok(());
         }
+        if choice.is_none()
+            && (self.p.clips.is_empty() || !self.p.media.iter().any(|m| m.kind == Kind::Audio))
+        {
+            return self.open_catalog();
+        }
         ensure!(
             !self.p.clips.is_empty(),
             tr(
@@ -101,7 +106,7 @@ impl Editor {
             .iter()
             .filter(|m| m.kind == Kind::Audio)
             .collect::<Vec<_>>();
-        choices.sort_by_cached_key(|m| (m.id != media, !m.music, m.name().to_lowercase()));
+        choices.sort_by_cached_key(|m| (m.id != media, !m.music, m.display_name().to_lowercase()));
         let choices = choices.into_iter().map(|m| m.id).collect();
         self.music = Some(Panel {
             choices,
@@ -116,11 +121,14 @@ impl Editor {
             pending: false,
             until: end,
         });
+        if choice.is_some()
+            && let Err(error) = self.start_music(true)
+        {
+            self.close_music(true);
+            return Err(error);
+        }
         self.set_scopes(false);
         self.focus_viewer = false;
-        if choice.is_some() {
-            self.start_music(true)?;
-        }
         Ok(())
     }
 
@@ -152,20 +160,20 @@ impl Editor {
         let end = item.at_ms + item.duration();
         // When replacing an existing bed, compare near the playhead whenever
         // the proposed audio reaches it. Never start in a silent tail.
-        self.head = if (item.at_ms..end).contains(&panel.insert) {
+        let head = if (item.at_ms..end).contains(&panel.insert) {
             panel.insert
         } else {
             item.at_ms
         };
-        panel.until = (self.head + 12000).min(end).min(panel.end);
+        let until = (head + 12000).min(end).min(panel.end);
+        let mix = if trial { &proposal } else { &self.p };
+        mix.check_music(head..until)?;
+        self.head = head;
+        panel.until = until;
         panel.side = Some(if trial { Side::Trial } else { Side::Original });
         panel.pending = true;
         self.rail.follow = true;
-        self.workers.refresh(
-            if trial { &proposal } else { &self.p },
-            self.quality,
-            self.bypass,
-        );
+        self.workers.refresh(mix, self.quality, self.bypass);
         self.loading = true;
         self.load_started = std::time::Instant::now();
         self.preview_error = None;
@@ -174,6 +182,11 @@ impl Editor {
 
     pub(super) fn keep_music(&mut self) -> Result<()> {
         let panel = self.music.as_ref().context("Open music first")?;
+        // Enter also works without starting a trial. The file might have
+        // been replaced after an earlier, successful listen.
+        if panel.volume > 0. {
+            self.p.media(panel.media)?.check_music_source()?;
+        }
         let song = panel.song(&self.p)?;
         let mut proposal = self.p.clone();
         let id = song.apply(&mut proposal)?;
@@ -218,6 +231,17 @@ impl Editor {
         );
         if tool(
             ui,
+            inside(header, w - 56., 2., 25., 26.),
+            i::CLOUD_ARROW_DOWN,
+            tr("Finn musikk på Free To Use", "Find music on Free To Use"),
+            false,
+            true,
+        ) {
+            self.perform(Self::open_catalog);
+            return;
+        }
+        if tool(
+            ui,
             inside(header, w - 25., 2., 25., 26.),
             i::X,
             tr("Avbryt  Esc", "Cancel  Esc"),
@@ -244,9 +268,13 @@ impl Editor {
                     let Ok(m) = self.p.media(*id) else {
                         continue;
                     };
-                    let (name, duration, path) = (m.name(), &m.duration_ms, &m.path);
+                    let (name, duration, path) = (m.display_name(), &m.duration_ms, &m.path);
                     let row = ui.allocate_space(vec2(w, 40.)).1;
-                    let res = hit(ui, ("song", *id), row).on_hover_text(name);
+                    let res = hit(ui, ("song", *id), row).on_hover_text(
+                        m.freetouse
+                            .as_ref()
+                            .map_or_else(|| m.name().into(), |c| c.text()),
+                    );
                     let active = state.media == *id;
                     let fg = if active { ACCENT } else { SOFT };
                     ui.painter().rect_filled(
@@ -271,7 +299,13 @@ impl Editor {
                         16.,
                         fg,
                     );
-                    fit_text(ui, inside(row, 36., 3., w - 98., 18.), name, body(12.5), fg);
+                    fit_text(
+                        ui,
+                        inside(row, 36., 3., w - 98., 18.),
+                        &name,
+                        body(12.5),
+                        fg,
+                    );
                     text(
                         ui,
                         row.right_top() + vec2(-10., 13.),
@@ -297,7 +331,7 @@ impl Editor {
                 Some(a) => translated!(
                     "Bytt ut {}",
                     "Replace {}",
-                    self.p.media(a.media).unwrap().name()
+                    self.p.media(a.media).unwrap().display_name()
                 ),
                 None => translated!("Legg til ved {}", "Add at {}", precise(state.insert)),
             };

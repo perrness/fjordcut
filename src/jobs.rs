@@ -21,6 +21,7 @@ pub enum Status {
 }
 
 pub struct Job {
+    pub(crate) music_credits: Option<String>,
     progress: Arc<Progress>,
     result: Arc<Mutex<Option<Status>>>,
     done: Arc<Condvar>,
@@ -39,10 +40,12 @@ impl Job {
             tr("Tidslinjen er tom", "The timeline is empty")
         );
         media::validate_output(codec, quality, &output)?;
+        p.check_export_music(codec)?;
         let progress = Arc::new(Progress::default());
         let result = Arc::new(Mutex::new(None));
         let done = Arc::new(Condvar::new());
         let job = Self {
+            music_credits: p.music_credits(codec),
             done: done.clone(),
             progress: progress.clone(),
             result: result.clone(),

@@ -7,6 +7,7 @@ import subprocess
 import time
 import zipfile
 
+from catalog import fixtures as music_fixtures
 from feedback import background
 from workflow import Client
 
@@ -45,7 +46,8 @@ class Extension(Client):
         if not self.node:
             print("No Node installed, testing the desktop server without the launcher.")
         self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     text=True, env=dict(os.environ, FJORDCUT_STATE_DIR=str(state)))
+                                     text=True, env=dict(os.environ, FJORDCUT_STATE_DIR=str(state),
+                                                         FJORDCUT_MUSIC_FIXTURES=str(state)))
         self.seq = 0
         self.state = None
 
@@ -53,6 +55,7 @@ class Extension(Client):
 def check_extension(exe, root, folder, client, env):
     state = folder/"Claude test ø"
     state.mkdir()
+    songs = music_fixtures(state)
     (state/"preferences.json").write_text(json.dumps(dict(automatic_updates=False)))
     selected = "Sjøen dag 2.fjord"
     movies = folder/"Mine filmer"
@@ -84,6 +87,7 @@ def check_extension(exe, root, folder, client, env):
             movie = dict(project=selected, share_id=shared["share_id"])
             snap = claude.call("get_project", **shared, limit=0)
             assert snap["media_count"] == 1 and snap["revision"] == 2
+            assert snap["music_catalog"] is False
             assert snap["project_ref"] == shared["project_ref"]
             wrong = dict(movie, project_ref="another-movie", limit=0)
             assert claude.request("tools/call", dict(name="get_project", arguments=wrong))["isError"]
@@ -125,7 +129,21 @@ def check_extension(exe, root, folder, client, env):
             (folder/"share-before-home").touch()
             wait("shared-before-home")
             last = claude.call("get_shared_project")
-            assert claude.call("get_project", **last, limit=0)["revision"] == 7
+            summary = claude.call("get_project", **last, limit=0)
+            assert summary["revision"] == 7 and summary["music_catalog"] is True
+            movie = dict(project=selected, share_id=last["share_id"])
+            page = claude.call("search_music", share_id=movie["share_id"], query="ambient", offset=12)
+            track = page["tracks"][-1]["track_id"]
+            assert track == songs[-1]["id"]
+            song = claude.call("download_music", **movie, track_id=track, revision=7)
+            assert song["revision"] == 8 and len(list((movies/"Free To Use").glob("*.mp3"))) == 1
+            placed = claude.call("edit_timeline", **movie, revision=8,
+                                 edits=[dict(op="music_sequence", media_ids=[song["media"]])])
+            assert placed["revision"] == 9
+            assert claude.call("get_project", **last, limit=0)["music_credits"] == song["music_credits"]
+            for revision in [9, 10]:
+                claude.call("undo_redo", **movie, revision=revision)
+            assert claude.call("get_project", **last, limit=0)["media_count"] == 1
             (folder/"home").touch()
             wait("returned")
             assert claude.request("tools/call", dict(name="get_project", arguments=last))["isError"]
@@ -138,7 +156,7 @@ def check_extension(exe, root, folder, client, env):
     if claude.node:
         check_host_streams(claude.node, claude.server, state)
     after = client.call("get_project", project=relative, limit=0)
-    assert after["revision"] == 7 and after["clip_count"] == 1
-    client.call("undo_redo", project=relative, revision=7)
+    assert after["revision"] == 11 and after["clip_count"] == 1
+    client.call("undo_redo", project=relative, revision=11)
     assert client.call("get_project", project=relative, limit=0)["clip_count"] == 0
-    print("Pass: ChatGPT setup, Claude install detection, sharing, edit, preview, revoke, folder sync, undo and Home.", flush=True)
+    print("Pass: ChatGPT setup, Claude install detection, sharing, edit, preview, revoke, folder sync, music opt-in, undo and Home.", flush=True)

@@ -12,6 +12,7 @@ fn asset(path: &str, kind: Kind) -> Media {
         fps: 25.,
         has_audio: kind == Kind::Video,
         music: false,
+        freetouse: None,
         prepared: false,
         sample: None,
     }
@@ -35,6 +36,40 @@ fn original() -> Result<Project> {
     p.add_overlay(Some(gif), None, 1800, 2700);
     p.validate()?;
     Ok(p)
+}
+
+#[test]
+fn pasting_a_catalogue_song_credits_an_already_imported_copy_of_the_file() -> Result<()> {
+    let mut source = Project::new("First");
+    let mut dest = original()?;
+    let mut song = asset("Høst ved sjøen.mp3", Kind::Audio);
+    song.has_audio = true;
+    song.sample = Some((19520, 10));
+    let existing = dest.import(song.clone());
+    song.freetouse = Some(fjordcut::music::Credit {
+        track_id: "01234567-abcd-4000-8000-123456789abc".into(),
+        title: "Høst ved sjøen".into(),
+        artists: "Åse".into(),
+    });
+    let media = source.import(song);
+    let sound = source.add_sound(media, 0, 0, Some(2000))?;
+    let bundle = Bundle::capture(&source, &[sound])?;
+    // The destination can still have the old recording under the same path.
+    // A matching duration alone must never silently discard the credit.
+    for sample in [None, Some((19520, 11))] {
+        let mut conflict = dest.clone();
+        conflict.media.last_mut().unwrap().sample = sample;
+        let before = conflict.clone();
+        assert!(bundle.paste(&mut conflict, 0).is_err());
+        assert_eq!(conflict, before);
+    }
+    bundle.paste(&mut dest, 0)?;
+    assert_eq!(dest.sounds.last().unwrap().media, existing);
+    assert_eq!(
+        dest.music_credits(Codec::H264).as_deref(),
+        Some("Music from Free To Use\nhttps://freetouse.com/music\nHøst ved sjøen by Åse")
+    );
+    dest.validate()
 }
 
 #[test]

@@ -244,7 +244,7 @@ impl Editor {
             } else {
                 Category::Sound
             };
-            title = m.name().into();
+            title = m.display_name();
         } else if let Some(j) = overlay {
             let o = &self.p.overlays[j];
             if let Some(mid) = o.media {
@@ -378,8 +378,7 @@ impl Editor {
                     let mut a = self.p.sounds[index].clone();
                     self.audio_ui(ui, &mut a);
                     if self.p.sounds[index] != a {
-                        self.p.sounds[index] = a;
-                        self.change(true);
+                        self.perform(|s| s.update_sound(index, a));
                     }
                 }
                 if let Some(index) = overlay {
@@ -659,8 +658,29 @@ impl Editor {
         trim_at_head
     }
 
+    pub(super) fn update_sound(&mut self, index: usize, next: Sound) -> anyhow::Result<()> {
+        if next.volume > 0. {
+            self.p.media(next.media)?.check_music_source()?;
+        }
+        self.p.sounds[index] = next;
+        self.change(true);
+        Ok(())
+    }
+
     fn audio_ui(&mut self, ui: &mut Ui, a: &mut Sound) {
         let m = self.p.media(a.media).unwrap().clone();
+        if let Some(credit) = &m.freetouse {
+            ui.horizontal(|ui| {
+                ui.hyperlink_to("Free To Use", crate::music::catalog::SOURCE);
+                if ui
+                    .small_button(tr("Kopier kreditering", "Copy credit"))
+                    .on_hover_text(credit.text())
+                    .clicked()
+                {
+                    ui.ctx().copy_text(credit.text());
+                }
+            });
+        }
         if m.kind == Kind::Audio {
             let mut music = m.music;
             ui.horizontal(|ui| {

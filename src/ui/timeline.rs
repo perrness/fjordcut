@@ -107,10 +107,11 @@ impl Gesture {
         }
     }
 
-    fn adjust(&self, p: &mut Project, segment: Segment, delta: Ms) -> Ms {
+    fn adjust(&self, p: &mut Project, segment: Segment, delta: Ms) -> anyhow::Result<Ms> {
         if let Some(trim) = &self.trim {
-            return trim.adjust(p, segment, self.mode, delta, self.scale.end);
+            return Ok(trim.adjust(p, segment, self.mode, delta, self.scale.end));
         }
+        p.check_item_music(segment.id)?;
         let next = adjust(p, segment, self.mode, delta, self.scale.end);
         #[cfg(windows)]
         if let Some(trim) = &self.layer_trim
@@ -118,7 +119,7 @@ impl Gesture {
         {
             layer.layer_start = trim.input_at(next);
         }
-        next
+        Ok(next)
     }
 }
 
@@ -897,7 +898,7 @@ impl Editor {
         let draw = ui.clip_rect().intersect(inner);
         let m = s.media.and_then(|id| self.p.media(id).ok());
         let label = if let Some(m) = m {
-            m.name().to_string()
+            m.display_name()
         } else {
             self.p
                 .overlays
@@ -1101,7 +1102,14 @@ impl Editor {
                         ctx.set_cursor_icon(CursorIcon::Grabbing);
                     } else if changed {
                         let mode = drag.mode;
-                        let next = drag.adjust(&mut self.p, segment, delta);
+                        let next = match drag.adjust(&mut self.p, segment, delta) {
+                            Ok(next) => next,
+                            Err(error) => {
+                                self.rail.gesture = None;
+                                self.error(error);
+                                return;
+                            }
+                        };
                         self.head = next.clamp(0, self.p.duration().saturating_sub(1).max(0));
                         if segment.category == Category::Video {
                             self.change(false);
@@ -1396,6 +1404,7 @@ mod tests {
             prepared: false,
             sample: None,
             music: false,
+            freetouse: None,
         });
         p.append(id, 1000, Some(9000)).unwrap();
         p.clips[0].speed = 2.;
@@ -1476,12 +1485,12 @@ mod tests {
         let drag = Gesture::begin(&p, 1, Mode::Left, Some(segment), 0., scale);
         // The final position must not depend on intermediate pointer events.
         for delta in [40, 103, 0, 66] {
-            drag.adjust(&mut p, segment, delta);
+            drag.adjust(&mut p, segment, delta)?;
         }
         let mut expected = split.overlays[0].clone();
         expected.id = layer;
         assert_eq!(p.overlays[0], expected);
-        drag.adjust(&mut p, segment, 0);
+        drag.adjust(&mut p, segment, 0)?;
         assert_eq!(p.overlays[0].at_ms, 67);
         assert_eq!(p.overlays[0].offset_ms, 0);
         assert_eq!(p.overlays[0].layer_start, None);
@@ -1611,6 +1620,38 @@ mod tests {
         trim.adjust(&mut p, video, Mode::Left, -500, DAY);
         assert_eq!(p.duration(), DAY);
         p.validate().unwrap();
+    }
+
+    #[test]
+    fn dragging_a_replaced_song_leaves_the_timeline_unchanged() {
+        let mut p = project();
+        let mut source = p.media[0].clone();
+        source.kind = crate::model::Kind::Audio;
+        source.path = source.path.with_file_name("Mangler.mp3");
+        source.freetouse = Some(crate::music::Credit {
+            track_id: "12345678-beef-4000-8000-123456789012".into(),
+            title: "Mangler".into(),
+            artists: "Åse".into(),
+        });
+        source.sample = Some((1234, 5));
+        let id = p.import(source);
+        p.sounds[0].media = id;
+        let sound = tracks(&p, 200.).1[1];
+        let scale = Scale {
+            left: 0.,
+            ppms: 1.,
+            end: p.duration(),
+        };
+        for mode in [Mode::Move, Mode::Left, Mode::Right] {
+            let before = p.sounds.clone();
+            let drag = Gesture::begin(&p, 1, mode, Some(sound), 0., scale);
+            assert!(drag.adjust(&mut p, sound, -250).is_err());
+            assert_eq!(p.sounds, before);
+        }
+        p.sounds[0].volume = 0.;
+        let drag = Gesture::begin(&p, 1, Mode::Move, Some(sound), 0., scale);
+        drag.adjust(&mut p, sound, -250).unwrap();
+        assert_eq!(p.sounds[0].at_ms, 750);
     }
 
     #[test]

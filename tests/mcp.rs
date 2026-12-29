@@ -46,8 +46,18 @@ fn init(s: &mut Server) -> Result<()> {
         .find(|t| t["name"] == "analyze_music")
         .expect("analyze_music");
     assert_eq!(music["annotations"]["readOnlyHint"], true);
-    assert_eq!(tools.len(), 25);
+    assert_eq!(tools.len(), 27);
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert_eq!(
+            tool["annotations"]["openWorldHint"],
+            matches!(name, "search_music" | "download_music"),
+            "{name}"
+        );
+    }
     for name in [
+        "search_music",
+        "download_music",
         "transcribe_timeline",
         "transcription_status",
         "add_subtitles",
@@ -57,6 +67,32 @@ fn init(s: &mut Server) -> Result<()> {
     }
     assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
     assert_eq!(replies[2]["id"], "P");
+    Ok(())
+}
+
+#[test]
+fn catalog_rejects_invalid_requests_before_contacting_the_service() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = Server::new(dir.path())?;
+    init(&mut s)?;
+    let file = "Øy i havet.fjord";
+    call(&mut s, "create_project", json!({"project":file}));
+    for args in [
+        json!({"limit":0}),
+        json!({"related_to":"../../folder"}),
+        json!({"query":"travel", "related_to":"a8b1287b-292b-48ea-ab9c-6a4c750ab749"}),
+        json!({"url":"https://example.org"}),
+    ] {
+        assert!(call(&mut s, "search_music", args)["error"].is_string());
+    }
+    for (revision, id) in [(1, "../song"), (2, "a8b1287b-292b-48ea-ab9c-6a4c750ab749")] {
+        let args = json!({"project":file,"revision":revision,"track_id":id});
+        assert!(call(&mut s, "download_music", args)["error"].is_string());
+    }
+    let saved = call(&mut s, "get_project", json!({"project":file}));
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(saved["project"]["media"], json!([]));
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 2);
     Ok(())
 }
 

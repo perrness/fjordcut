@@ -78,6 +78,7 @@ fn main() -> Result<()> {
             } else {
                 Quality::default()
             };
+            snap.project.check_export_music(codec)?;
             let result = media::export_with_quality(
                 &snap.project,
                 resolution,
@@ -87,6 +88,11 @@ fn main() -> Result<()> {
                 &media::Progress::default(),
             )
             .context("Export failed")?;
+            if let Some(credits) = snap.project.music_credits(codec) {
+                eprintln!(
+                    "Remember to include these music credits in the post description before publishing.\n{credits}"
+                );
+            }
             println!("{}", serde_json::to_string_pretty(&result)?);
             Ok(())
         }

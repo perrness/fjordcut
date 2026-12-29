@@ -48,23 +48,9 @@ impl Editor {
             return;
         }
         if let Some(name) = self.test.capture {
-            let Some(frame) = ctx.input(|i| {
-                i.events.iter().find_map(|event| match event {
-                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                    _ => None,
-                })
-            }) else {
+            if !Self::save_shot(ctx, &dir.join(name)) {
                 return;
-            };
-            let pixels: Vec<u8> = frame.pixels.iter().flat_map(|p| p.to_array()).collect();
-            image::save_buffer(
-                dir.join(name),
-                &pixels,
-                frame.width() as u32,
-                frame.height() as u32,
-                image::ColorType::Rgba8,
-            )
-            .unwrap();
+            }
             self.test.capture = None;
             self.test.step += 1;
             return;

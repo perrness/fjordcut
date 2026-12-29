@@ -140,6 +140,10 @@ pub struct Media {
     pub has_audio: bool,
     #[serde(default)]
     pub music: bool,
+    /// Keep the original attribution with the source, even after a rename,
+    /// category change, clipboard paste or a move to another computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freetouse: Option<crate::music::Credit>,
     /// This source needs an editor-compatible local copy. Only the original
     /// file path is persisted, never a cache path supplied by a client.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -176,6 +180,12 @@ impl Media {
                 "Bare lydfiler kan klassifiseres som musikk",
                 "Only audio files can be marked as music"
             )
+        );
+        ensure!(
+            self.freetouse
+                .as_ref()
+                .is_none_or(|credit| self.kind == Kind::Audio && self.has_audio && credit.valid()),
+            tr("Ugyldig musikkreditering", "Invalid music credit")
         );
         ensure!(
             self.fps.is_finite() && self.width <= 65536 && self.height <= 65536,

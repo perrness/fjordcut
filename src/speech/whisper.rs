@@ -184,6 +184,9 @@ impl Engine {
                 #[cfg(not(windows))]
                 let temp = builder.tempdir()?;
                 let wav = temp.path().join("audio.wav");
+                // A later window may open a different recording minutes
+                // after the initial check, especially in a long movie.
+                p.check_music(start..end)?;
                 mix.write(start..end, &wav, progress)?;
                 progress.check()?;
                 #[cfg(windows)]

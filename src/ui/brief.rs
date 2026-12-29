@@ -16,6 +16,7 @@ pub(super) struct Brief {
     shot: Ms,
     look: Look,
     preset: Option<String>,
+    find_music: bool,
 }
 
 impl Default for Brief {
@@ -25,6 +26,7 @@ impl Default for Brief {
             shot: 8000,
             look: Look::Travel,
             preset: None,
+            find_music: false,
         }
     }
 }
@@ -59,15 +61,27 @@ impl Brief {
             "Bruk Fjordcut MCP på {project}. Lag en redigerbar reisevlogg til YouTube på {duration} (target_ms={goal}, shot_ms={shot}, {grade}). {palette} Velg en sterk åpning, varier tempoet og avslutt rolig. Start med get_project(limit=0), scan_footage og scan_status(overview=true, wait_ms=20000). Se nærmere på utvalgte motiver. Gi kapitlene navn med sections[].label i assemble_vlog(dry_run=true, storyboard=8). Lagre en versjon med project_versions(action=save) før du erstatter et eksisterende videospor. Hvis verktøyet mangler, spør meg først. Bruk draft_id i originalprosjektet. Bruk bare kamera-LUT som passer kilden. Sjekk klippene med preview_timeline(review_from=0), følg next_offset og vis et bildeark før eksport. Avslutt etter grovklippen. Jeg gir tilbakemeldinger separat. Vent på godkjenning før eksport.",
             "Use Fjordcut MCP on {project}. Cut a {duration} editable travel vlog for YouTube (target_ms={goal}, shot_ms={shot}, {grade}). {palette} Open with a strong hook, vary the pace and close on a quiet moment. Start with get_project(limit=0), scan_footage and scan_status(overview=true, wait_ms=20000). Inspect selected subjects. Name chapters with sections[].label in assemble_vlog(dry_run=true, storyboard=8). Use project_versions(action=save) before replacing existing video. If that tool is unavailable, ask me first. Apply the draft_id on the original project. Only use a camera LUT matching the source. Check shots with preview_timeline(review_from=0), follow next_offset and show a contact sheet. Stop after the rough cut. I will give feedback separately. Wait for approval before export."
         );
-        let mut songs = p
+        let mut songs: Vec<_> = p
             .sounds
             .iter()
-            .filter(|s| s.volume > 0. && s.at_ms < goal && p.media(s.media).is_ok_and(|m| m.music));
-        if let Some(song) = songs.next() {
-            if songs.next().is_some() {
+            .filter(|s| s.volume > 0. && s.at_ms < goal && p.media(s.media).is_ok_and(|m| m.music))
+            .collect();
+        songs.sort_by_key(|s| s.at_ms);
+        if let Some(song) = songs.first() {
+            if songs.len() > 64
+                || songs
+                    .windows(2)
+                    .any(|s| s[0].at_ms + s[0].duration() > s[1].at_ms)
+            {
                 message.push_str(tr(
                     " Det er flere musikkklipp. Avklar hvilket som skal styre rytmen før du bruker analyze_music.",
                     " There are several music clips. Confirm which one should set the pace before using analyze_music.",
+                ));
+            } else if songs.len() > 1 {
+                let ids = songs.iter().map(|s| s.id).collect::<Vec<_>>();
+                message.push_str(&translated!(
+                    " Behold låtene og klipp etter rytmen i hver av dem. Kjør analyze_music med sound_ids={ids:?} og bruk rhythm.analysis_id i assemble_vlog.",
+                    " Keep the songs in place and follow the rhythm of each. Run analyze_music with sound_ids={ids:?} and use rhythm.analysis_id in assemble_vlog."
                 ));
             } else {
                 let id = song.id;
@@ -76,6 +90,11 @@ impl Brief {
                     " Keep the music in place. Run analyze_music with sound_id={id} before the rough cut. Plan chapters around its energy and transitions and pass rhythm.analysis_id to assemble_vlog to cut on the beat."
                 ));
             }
+        } else if self.find_music {
+            message.push_str(&translated!(
+                " Før grovklippen, velg gratis musikk fra Free To Use som passer stemningen og tempoet i opptakene. Bruk search_music med generelle engelske søkeord. Hent én låt om gangen med download_music og finn flere via related_to til de dekker {goal} ms. Bruk siste revision. Legg dem i rekkefølge med edit_timeline, op=music_sequence, media_ids og duration_ms={goal}. Bruk analyze_music med sound_ids fra tidslinjen og send rhythm.analysis_id til assemble_vlog. Sjekk miksen med audition og gi meg krediteringen til beskrivelsen.",
+                " Before the rough cut, choose free Free To Use songs matching the mood and pace of the footage. Use search_music with generic English terms. Fetch one song at a time with download_music and find more via related_to until they cover {goal} ms. Use the latest revision. Place them with edit_timeline, op=music_sequence, ordered media_ids and duration_ms={goal}. Run analyze_music with the timeline sound_ids and pass rhythm.analysis_id to assemble_vlog. Check the mix with audition and give me credits for the post description."
+            ));
         }
         message
     }
@@ -294,6 +313,27 @@ impl Editor {
                     }
                 });
         });
+        let can_search = self
+            .store
+            .as_ref()
+            .and_then(|s| s.shared.as_ref())
+            .is_none_or(|share| share.music)
+            && !self.p.sounds.iter().any(|s| {
+                s.volume > 0.
+                    && s.at_ms < brief.target
+                    && self.p.media(s.media).is_ok_and(|m| m.music)
+            });
+        if can_search {
+            ui.checkbox(
+                &mut brief.find_music,
+                tr(
+                    "Finn gratis musikk fra Free To Use og klipp til rytmen",
+                    "Find free music on Free To Use and cut to the beat",
+                ),
+            );
+        } else {
+            brief.find_music = false;
+        }
         ui.add_space(5.);
         if super::chrome::btn(
             ui,
@@ -330,14 +370,29 @@ mod tests {
             fps: 0.,
             has_audio: true,
             music: false,
+            freetouse: None,
             prepared: false,
             sample: None,
         });
+        brief.find_music = true;
+        let message = brief.prompt(path, &p);
+        for required in [
+            "search_music",
+            "download_music",
+            "music_sequence",
+            "duration_ms=1200000",
+            "sound_ids",
+        ] {
+            assert!(message.contains(required));
+        }
+        brief.find_music = false;
         let id = p.add_sound(media, 2000, 400, None)?;
         assert!(!brief.prompt(path, &p).contains("analyze_music"));
         p.classify(media, true)?;
         p.add_sound(media, 0, 0, None)?;
         assert!(!brief.prompt(path, &p).contains("sound_id="));
+        p.sounds[1].at_ms = 14000;
+        assert!(brief.prompt(path, &p).contains("sound_ids=[2, 3]"));
         p.sounds[1].volume = 0.;
         let message = brief.prompt(path, &p);
         assert!(message.contains(&format!("sound_id={id}")));

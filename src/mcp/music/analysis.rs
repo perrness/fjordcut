@@ -418,8 +418,13 @@ impl Analysis {
 
     pub fn run(m: &Media, range: Range<Ms>, at: Ms, progress: &Progress) -> Result<Self> {
         let duration = range.end - range.start;
-        let (levels, attacks) =
-            media::read_audio(m, range, progress, |input| read(input, duration, progress))?;
+        let (levels, attacks) = if m.freetouse.is_some() {
+            crate::music::catalog::read_audio(m, range, progress, |input| {
+                read(input, duration, progress)
+            })?
+        } else {
+            media::read_audio(m, range, progress, |input| read(input, duration, progress))?
+        };
         Self::from_levels(levels, attacks, duration, at, progress)
     }
 

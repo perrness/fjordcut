@@ -190,7 +190,7 @@ pub(super) struct Rhythm {
     /// A completed project analysis from analyze_music. Omit bpm and beat_offset_ms.
     pub analysis_id: Option<u64>,
     #[serde(skip)]
-    pub music: Option<Arc<super::music::Analysis>>,
+    pub music: Option<Arc<super::music::Timing>>,
 }
 
 impl Rhythm {
@@ -255,7 +255,15 @@ impl Rhythm {
                     pulse[i % pulse.len()]
                 };
                 let priority = |c: Candidate| if keep.contains(&c.id) { 0.1 } else { 0. };
-                let bias = base + priority(a) - priority(b) + 0.0015 * f64::from(a.score - b.score);
+                // The visual score has already influenced which frames we
+                // chose. When following a song, tiny decoder differences in
+                // that score must not shift a beat or pick a different one.
+                let visual = if self.music.is_some() {
+                    0.
+                } else {
+                    0.0015 * f64::from(a.score - b.score)
+                };
+                let bias = base + priority(a) - priority(b) + visual;
                 (width as f64 * bias.clamp(-0.18, 0.18)).round() as Ms
             } else {
                 0
