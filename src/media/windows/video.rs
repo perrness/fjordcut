@@ -32,29 +32,69 @@ fn grade(filter: &mut String, cube: Option<usize>, vignette: f32) {
     }
 }
 
+// The fps filter restarts t at zero for each seek. A balanced expression
+// keeps the decoder's stack and work per output frame logarithmic.
+fn crop_position(keys: &[[f64; 3]], axis: usize, start: f64, gap: u32, offset: f64) -> String {
+    fn segment(keys: &[[f64; 3]], axis: usize, start: f64) -> String {
+        match keys {
+            [a] => format!("{:.9}", a[axis]),
+            [a, b] => {
+                let t = a[0] - start;
+                let dt = b[0] - a[0];
+                let delta = b[axis] - a[axis];
+                format!(
+                    "({:.9}+({delta:.9})*clip((t-({t:.9}))/{dt:.9},0,1))",
+                    a[axis]
+                )
+            }
+            _ => {
+                let mid = keys.len() / 2;
+                let t = keys[mid][0] - start;
+                let left = segment(&keys[..=mid], axis, start);
+                let right = segment(&keys[mid..], axis, start);
+                format!("if(lt(t,{t:.9}),{left},{right})")
+            }
+        }
+    }
+    if keys.is_empty() || gap == 0 {
+        return ((f64::from(gap) * (1. + offset) * 0.5).round() as u32).to_string();
+    }
+    // Like OffsetPan on Mac, shift the visible crop, including at an edge.
+    let pan = segment(keys, axis, start);
+    format!("'floor(0.5+{gap}*(1+clip(clip({pan},-1,1)+({offset:.9}),-1,1))/2)'")
+}
+
 // Clip to the output before scaling. A 6x zoom must not make a temporary
 // frame six times wider and taller than the 4K master.
-fn fit(filter: &mut String, m: &Media, w: u32, h: u32, shot: &Shot, deep: bool) -> Result<()> {
+fn fit(
+    filter: &mut String,
+    m: &Media,
+    w: u32,
+    h: u32,
+    shot: &Shot,
+    deep: bool,
+    start: f64,
+) -> Result<()> {
     let clip = &shot.clip;
     ensure!(m.width > 0 && m.height > 0, "Missing video dimensions");
     let sx = f64::from(w) / f64::from(m.width);
     let sy = f64::from(h) / f64::from(m.height);
     let scale = clip.zoom * if clip.fill { sx.max(sy) } else { sx.min(sy) };
-    let axis = |original: u32, canvas: u32, pan: f64| {
+    let axis = |original: u32, canvas: u32, pan: f64, index| {
         let scaled = (f64::from(original) * scale).round().max(1.) as u32;
         let crop = (f64::from(canvas) / scale)
             .round()
             .clamp(1., f64::from(original)) as u32;
-        let offset = |gap| (f64::from(gap) * (1. + pan) * 0.5).round() as u32;
+        let pad = canvas.saturating_sub(scaled);
         (
             crop,
-            offset(original - crop),
+            crop_position(&shot.motion, index, start, original - crop, pan),
             scaled.min(canvas),
-            offset(canvas.saturating_sub(scaled)),
+            (f64::from(pad) * (1. + pan) * 0.5).round() as u32,
         )
     };
-    let (cw, cx, sw, x) = axis(m.width, w, clip.pan_x);
-    let (ch, cy, sh, y) = axis(m.height, h, clip.pan_y);
+    let (cw, cx, sw, x) = axis(m.width, w, clip.pan_x, 1);
+    let (ch, cy, sh, y) = axis(m.height, h, clip.pan_y, 2);
     let format = if deep { "rgb48le" } else { "rgb24" };
     filter.push_str(&format!(
         ",crop={cw}:{ch}:{cx}:{cy}:exact=1,scale={sw}:{sh}:flags=bicubic+accurate_rnd+full_chroma_int,setsar=1,format={format}"
@@ -76,7 +116,8 @@ fn main_reader(scene: &Scene, shot: &Shot, time_us: Ms, deep: bool) -> Result<Re
     let elapsed = (time_us - shot.run_start_us).max(0);
     let us = shot.run_source_us + (elapsed as f64 * clip.speed).round() as Ms;
     let (seek, mut filter) = timing(m, us, clip.speed, e.fps_num, e.fps_den);
-    fit(&mut filter, m, e.width, e.height, shot, deep)?;
+    let start = (time_us - shot.start_us) as f64 / 1_000_000.;
+    fit(&mut filter, m, e.width, e.height, shot, deep, start)?;
     let format = if deep { "rgb48le" } else { "rgb24" };
     Reader::start(
         &m.path,

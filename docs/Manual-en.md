@@ -52,6 +52,22 @@ Press J or L to shuttle backward or forward. Repeat for 2× and 4× speed. Rever
 
 Mark in and out with I and O. Play the range with P or loop with ⇧P. Without a range, P plays the main clip under the playhead. Clear the range with ⌥X.
 
+### Choose a format and frame a shot
+
+Click the aspect ratio above the viewer. Choose 16:9, 9:16 or 1:1 for the whole project. Each clip keeps its settings. To keep the wide movie and edit a separate 9:16 version, choose Create mobile copy. Save it in the same folder. The copy opens with clips filling the phone screen.
+
+Move the playhead to the shot you want to change. Choose Fill and drag the picture in the viewer. If the person is on the left of the recording, drag the picture to the right. Use Zoom under Clip to move closer. The crosshair button centers the picture. Fit shows the whole image at 1× zoom and may leave black bars. Dragging with a visible layer selected moves that layer. Select the main clip to move the video again.
+
+Manual framing stays fixed throughout a clip. Press ⌘Z to undo a drag.
+
+### Follow a moving person
+
+Select a main video clip and open Clip → Track subject. Scrub until you can see the person clearly. The window shows the entire original frame, so you can select someone outside the mobile crop. Click a distinctive detail that moves with the person, such as a jacket pocket. The outline shows how much of the picture will be visible.
+
+Choose Start tracking. Fjordcut follows colors and details forward and backward from your chosen frame. Analysis runs locally. Scrub to review the result, especially when someone crosses the shot or the subject disappears. If tracking is uncertain, the preview opens at the first missed sample. The crop moves smoothly across short gaps between matches and holds its position during longer losses. Tracking does not recognize individuals and can follow the wrong subject. Choose Pick again to try another point or Cancel to keep the original edit. If another editor changes the project or the recording is replaced, the draft closes. Select the subject again in the updated clip.
+
+Choose Apply tracking to save the movement in the project. The clip stays in one piece with the same audio, speed and duration. Tracking uses Fill, keeps your zoom and resets manual offsets. Framing can only move where the picture extends past the canvas. Increase Zoom or switch to 9:16 if needed. Drag in the viewer to offset the whole movement. Stop or Fit restores fixed framing. Press ⌘Z to undo a change. Applying the same track with no change to framing leaves the undo history unchanged.
+
 ### Split and assemble
 
 B splits the selected sound or layer at the playhead, otherwise the main clip. Q keeps the part of the main clip after the playhead. W keeps the part before it. Use S to snap sounds and layers to nearby cuts.
@@ -182,6 +198,8 @@ Connect in MCP settings to give your agent access to the movie. Open the same fo
 
 Choose duration, pacing and colors and copy the editing brief to your client. Describe the trip, essential scenes and atmosphere. Ask for a named version before major changes and a contact sheet before export.
 
+Choose 9:16 · Reels, Shorts, TikTok for a short mobile edit. Try “Make a 30-second Reel. Start with the jump, keep the skier in view and show me the crops before export.” Your agent can choose shots, follow a moving subject and review the portrait movie. For example, ask it to follow the skier in the red jacket throughout the shot and check the beginning, middle and end. With Claude Desktop you can create a mobile copy in the viewer and share it before starting.
+
 If you have yet to choose music, ask the agent to find it in the editing brief. Try “Find atmospheric music that fits the mountain hike. Start gently, use more songs as needed and cut to the beat. Lower the music under speech.” The agent can look at selected frames, search for suitable songs, download them and place them in order.
 
 If you already chose the music, put the songs on the timeline and mark them as Music before copying the brief. The agent can follow the beats in the part you selected from each song. If songs overlap, indicate which should set the pace.
@@ -233,6 +251,12 @@ If files have moved, click the project name and find missing files. Check the ma
 Press ⌘E. Check the format, dimensions and frame rate. Pick an unused filename with the correct extension. Export uses a snapshot from the moment you start, so you can continue editing while it runs.
 
 If you used songs from Free To Use, choose Copy credits in the export window. Paste the titles, artists and link in the description when posting to YouTube, Instagram or another social platform. The reminder appears in Fjordcut and stays out of the picture. Library-only tracks, tracks at zero volume and audio after the last frame are excluded.
+
+### Instagram Reels, YouTube Shorts and TikTok
+
+Choose Mobile 9:16 in the export window to save a local 1080 × 1920 MP4 file with H.264 video and AAC audio when present. The movie keeps its duration and frame rate. Drag the slider below the preview to check several moments.
+
+For a wide or square movie, choose Fill screen or Fit. Export leaves the project unchanged. Choose Adjust in a mobile copy to reframe individual shots and check titles and layers. An existing 9:16 movie keeps the framing from the viewer. Choose Project in the export window to set the resolution and file format yourself.
 
 ### Where will people watch?
 

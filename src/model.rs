@@ -227,6 +227,14 @@ struct Retime {
     out_us: Ms,
 }
 
+/// Source time in milliseconds and a point in the upright, uncropped image.
+/// Keeping source coordinates makes a track reusable after trimming, speed
+/// changes and reframing for a different screen.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TrackPoint(pub Ms, pub f64, pub f64);
+
+pub(crate) const MAX_TRACK_POINTS: usize = 8192;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub id: Id,
@@ -241,6 +249,8 @@ pub struct Clip {
     pub zoom: f64,
     pub pan_x: f64,
     pub pan_y: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracking: Vec<TrackPoint>,
     pub volume: f64,
     pub fade_in_ms: Ms,
     pub fade_out_ms: Ms,
@@ -255,6 +265,125 @@ pub(crate) fn source_point_us(range: Range<Ms>, speed: f64, local: Ms) -> Ms {
 }
 
 impl Clip {
+    pub fn set_fill(&mut self, fill: bool) {
+        self.fill = fill;
+        if !fill {
+            self.tracking.clear();
+        }
+    }
+
+    pub(crate) fn scaled_size(&self, source: &Media, aspect: Aspect) -> [f64; 2] {
+        let (w, h) = aspect.size(1080);
+        let sx = f64::from(w) / f64::from(source.width.max(1));
+        let sy = f64::from(h) / f64::from(source.height.max(1));
+        let scale = self.zoom * if self.fill { sx.max(sy) } else { sx.min(sy) };
+        [scale / sx, scale / sy]
+    }
+
+    /// Move the picture by a fraction of the viewer at a clip-local time.
+    /// Work from the visible crop so a drag beyond an edge never has to
+    /// be retraced on the next gesture. Preserve offsets on untouched axes.
+    pub fn dragged_pan(
+        &self,
+        source: &Media,
+        aspect: Aspect,
+        local_ms: Ms,
+        delta: [f64; 2],
+    ) -> [f64; 2] {
+        let size = self.scaled_size(source, aspect);
+        let automatic = self.tracked_pan(local_ms, size);
+        let offsets = [self.pan_x, self.pan_y];
+        std::array::from_fn(|i| {
+            let space = 1. - size[i];
+            if space.abs() < 1e-6 || delta[i] == 0. {
+                return offsets[i];
+            }
+            let visible = (automatic[i] + offsets[i]).clamp(-1., 1.);
+            let target = (visible + 2. * delta[i] / space).clamp(-1., 1.);
+            if target == visible {
+                offsets[i]
+            } else {
+                (target - automatic[i]).clamp(-1., 1.)
+            }
+        })
+    }
+
+    // Same interpolation as the compositors: interpolate the source
+    // position, then constrain the crop, then apply the manual offset.
+    fn tracked_pan(&self, local_ms: Ms, [w, h]: [f64; 2]) -> [f64; 2] {
+        let keys = &self.tracking;
+        if keys.is_empty() {
+            return [0., 0.];
+        }
+        let at = source_point_us(self.source_range_us(), self.speed, local_ms);
+        let i = keys.partition_point(|p| p.0 * 1000 < at);
+        let TrackPoint(a, x, y) = keys[i.saturating_sub(1)];
+        let TrackPoint(b, u, v) = keys[i.min(keys.len() - 1)];
+        let f = if a == b {
+            0.
+        } else {
+            (at - a * 1000) as f64 / ((b - a) * 1000) as f64
+        };
+        [
+            Self::center(x + f * (u - x), w).clamp(-1., 1.),
+            Self::center(y + f * (v - y), h).clamp(-1., 1.),
+        ]
+    }
+
+    /// Place a point from the upright source frame as close to the centre
+    /// as possible without exposing an edge. Keep the clip's chosen zoom.
+    pub fn center_subject(
+        &mut self,
+        source: &Media,
+        aspect: Aspect,
+        subject: [f64; 2],
+    ) -> Result<()> {
+        ensure!(
+            subject.iter().all(|v| (0.0..=1.).contains(v)) && source.width > 0 && source.height > 0,
+            tr(
+                "Velg et punkt i kildebildet",
+                "Choose a point inside the source frame"
+            )
+        );
+        self.tracking.clear();
+        self.fill = true;
+        let [w, h] = self.scaled_size(source, aspect);
+        self.pan_x = Self::center(subject[0], w).clamp(-1., 1.);
+        self.pan_y = Self::center(subject[1], h).clamp(-1., 1.);
+        Ok(())
+    }
+
+    fn center(point: f64, size: f64) -> f64 {
+        if size <= 1. + 1e-6 {
+            0.
+        } else {
+            (2. * point - 1.) * size / (size - 1.)
+        }
+    }
+
+    /// Shared render keys [clip seconds, automatic pan x, automatic pan y].
+    /// Interpolate first so movement starts when the subject leaves the edge.
+    /// Both compositors add the manual offset to the resulting visible crop.
+    pub(crate) fn motion(&self, source: &Media, aspect: Aspect) -> Vec<[f64; 3]> {
+        let [w, h] = self.scaled_size(source, aspect);
+        let range = self.source_range_us();
+        let first = self
+            .tracking
+            .partition_point(|p| p.0 * 1000 < range.start)
+            .saturating_sub(1);
+        let end = self.tracking.partition_point(|p| p.0 * 1000 < range.end);
+        self.tracking[first..(end + 1).min(self.tracking.len())]
+            .iter()
+            .map(|&TrackPoint(at, x, y)| {
+                [
+                    (at * 1000 - range.start) as f64 / (self.speed * 1_000_000.),
+                    Self::center(x, w),
+                    Self::center(y, h),
+                ]
+            })
+            .collect()
+    }
+
     fn span(&self) -> Option<FrameSpan> {
         let span = self.frame_span?;
         if span.input != self.in_ms
@@ -439,6 +568,14 @@ pub enum Aspect {
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+pub enum MobileFraming {
+    #[default]
+    Fill,
+    Fit,
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum Resolution {
     Sd,
     Hd,
@@ -570,6 +707,12 @@ impl Codec {
 }
 
 impl Aspect {
+    /// Width of a centred video layer that covers this canvas, in canvas widths.
+    pub fn fill_width(self, source: &Media) -> f64 {
+        let (w, h) = self.size(1080);
+        (source.width as f64 * h as f64 / (source.height.max(1) as f64 * w as f64)).max(1.)
+    }
+
     pub fn size(self, short: u32) -> (u32, u32) {
         let long = (short * 8 + 4) / 9 * 2; // even dimensions for 4:2:0 encoders
         match self {
@@ -633,6 +776,40 @@ enum VideoCut {
 }
 
 impl Project {
+    /// Convert an owned snapshot for preview, export or an editable copy.
+    /// Portrait projects already have an individually composed shot list.
+    pub fn into_mobile(mut self, framing: MobileFraming) -> Self {
+        self.set_mobile(framing);
+        self
+    }
+
+    pub fn set_mobile(&mut self, framing: MobileFraming) {
+        if self.aspect == Aspect::Portrait {
+            return;
+        }
+        let fill = framing == MobileFraming::Fill;
+        for clip in &mut self.clips {
+            clip.set_fill(fill);
+        }
+        if fill {
+            // A centred full-frame cutaway should still cover the video below
+            // it. Leave titles, graphics and picture-in-picture layers alone.
+            for layer in &mut self.overlays {
+                if layer.grade.is_some()
+                    && layer.x == 0.5
+                    && layer.y == 0.5
+                    && let Some(source) = self.media.iter().find(|m| Some(m.id) == layer.media)
+                {
+                    let zoom = layer.width / self.aspect.fill_width(source);
+                    if zoom >= 1. {
+                        layer.width = (Aspect::Portrait.fill_width(source) * zoom).min(4.);
+                    }
+                }
+            }
+        }
+        self.aspect = Aspect::Portrait;
+    }
+
     pub fn new(name: &str) -> Self {
         Self {
             name: name.into(),
@@ -721,6 +898,7 @@ impl Project {
             zoom: 1.,
             pan_x: 0.,
             pan_y: 0.,
+            tracking: vec![],
             volume: 1.,
             fade_in_ms: 0,
             fade_out_ms: 0,
@@ -1100,6 +1278,17 @@ impl Project {
         ensure!(
             (1.0..=6.0).contains(&c.zoom) && c.pan_x.abs() <= 1. && c.pan_y.abs() <= 1.,
             tr("Kontroller utsnitt og zoom", "Check framing and zoom")
+        );
+        ensure!(
+            (c.fill || c.tracking.is_empty())
+                && c.tracking.len() <= MAX_TRACK_POINTS
+                && c.tracking.windows(2).all(|pair| pair[0].0 < pair[1].0)
+                && c.tracking
+                    .iter()
+                    .all(|&TrackPoint(t, x, y)| (0..m.duration_ms).contains(&t)
+                        && (0.0..=1.).contains(&x)
+                        && (0.0..=1.).contains(&y)),
+            tr("Ugyldig motivsporing", "Invalid subject track")
         );
         ensure!(
             (0.0..=1.0).contains(&c.volume),

@@ -10,6 +10,7 @@ import time
 
 from workflow import Client, decode
 from formats import frame_pattern, wait
+from fixtures import moving
 
 
 def check_bridge(exe, root, folder, client, env):
@@ -103,6 +104,93 @@ def check_controls(exe, root, folder, client, env):
     assert result["revision"]==8 and len(result["project"]["clips"])==2
     audio=result["project"]["sounds"]
     assert len(audio)==1 and audio[0]["media"]==2 and audio[0]["at_ms"]==450 and audio[0]["out_ms"]==900
+
+
+class SharedMovie(Client):
+    def __init__(self, exe, env):
+        self.proc = subprocess.Popen([exe, "mcp", "--desktop"], env=env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.seq = 0
+
+
+def check_mobile(exe, root, folder, client, env, container="mkv"):
+    track = str((folder / "Moving.fjord").relative_to(root))
+    video = folder / moving(folder)
+    if sys.platform == "darwin":
+        # AVPlayer starts on a monochrome original. Replace it under the
+        # same name before tracking, both directly and via a local copy.
+        subprocess.run([os.environ.get("FFMPEG", "ffmpeg"), "-loglevel", "error", "-nostdin",
+                        "-i", video, "-an", "-vf", "hue=s=0", "-c:v", "libx264",
+                        folder / f"Moving.{container}", "-an", "-c:v", "copy",
+                        folder / f"Replacement.{container}"], check=True, timeout=30)
+        video = folder / f"Moving.{container}"
+    video = str(video.relative_to(root))
+    client.call("create_project", project=track, aspect="portrait", fps_milli=25000)
+    client.call("import_media", project=track, revision=1, paths=[video])
+    client.call("edit_timeline", project=track, revision=2, edits=[
+        dict(op="append", media=1), dict(op="transform", id=2, zoom=1.7)])
+    source = folder / "Wide.fjord"
+    project = str(source.relative_to(root))
+    client.call("create_project", project=project)
+    client.call("import_media", project=project, revision=1, paths=["sky.mov"])
+    client.call("edit_timeline", project=project, revision=2, edits=[dict(op="append", media=1)] * 2)
+    before = source.read_bytes()
+    config = dict(env, FJORDCUT_SMOKE_MODE="mobile", FJORDCUT_SMOKE_DIR=str(folder),
+                  FJORDCUT_STATE_DIR=str(folder / "mobile-state"))
+    with subprocess.Popen([exe, source], env=config) as gui:
+        deadline = time.monotonic()+55
+        def ready(marker):
+            while not (folder / marker).exists():
+                assert gui.poll() is None and time.monotonic() < deadline, marker
+                time.sleep(.05)
+
+        ready("tracking-ready")
+        result = client.call("get_project", project=track)
+        assert result["revision"] == 8 and result["duration_ms"] == 4000
+        shot, = result["project"]["clips"]
+        assert shot["fill"] and shot["zoom"] == 1.7 and shot["tracking_points"] > 3
+        client.call("edit_timeline", project=track, revision=8, edits=[dict(op="trim", id=2, out_ms=3600)])
+        ready("shared")
+        with SharedMovie(exe, config) as agent:
+            access = agent.call("get_shared_project")
+            assert access["project"] == "Moving.fjord"
+            movie = dict(project=access["project"], share_id=access["share_id"])
+
+            def follow(rev):
+                args = dict(**movie, revision=rev, id=2, at_ms=2000)
+                assert agent.call("track_subject", **args)["status"] == "select_subject"
+                token = agent.call("track_subject", **args, subject=[470/640, .5])["tracking_id"]
+                status = agent.call("tracking_status", share_id=movie["share_id"],
+                                    tracking_id=token, wait_ms=20000)
+                assert status["status"] == "complete", status
+                return token
+
+            job = follow(9)
+            agent.call("preview_timeline", **movie, times_ms=[0, 2000, 3160], tracking_id=job)
+            applied = agent.call("apply_tracking", **movie, revision=9, tracking_id=job)
+            assert applied["revision"] == 10 and applied["duration_ms"] == 3200
+            ready("undone")
+            pending = follow(11)
+            (folder / "stop-share").touch()
+            assert gui.wait(timeout=15) == 0
+            for tool in ("apply_tracking", "preview_timeline"):
+                args = dict(revision=11) if tool == "apply_tracking" else dict(times_ms=[0])
+                result = agent.request("tools/call", dict(name=tool, arguments=dict(
+                    **movie, **args, tracking_id=pending)))
+                assert result["isError"] and all(p["type"] != "image" for p in result["content"])
+    assert (folder / "mobile.png").is_file() and source.read_bytes() == before
+    result = client.call("get_project", project=str((folder / "Phone.fjord").relative_to(root)))
+    assert result["revision"] == 7 and result["project"]["aspect"] == "portrait"
+    first, second = result["project"]["clips"]
+    assert first["fill"] and abs(first["pan_x"] + 81 / 175) < 0.01
+    assert not second["fill"] and second["pan_x"] == 0
+    result = client.call("get_project", project=track)
+    assert result["revision"] == 11 and result["duration_ms"] == 3200
+    assert result["project"]["clips"][0]["tracking_points"] == shot["tracking_points"]
+    assert (folder / "choose.png").is_file() and (folder / "tracked.png").is_file()
+    concurrent = client.call("get_project", project=str((folder / "Concurrent.fjord").relative_to(root)))
+    assert concurrent["revision"] == 3 and not concurrent["project"]["clips"]
+    print("Pass: mobile copy, tracking, concurrent trim and deletion, desktop MCP, undo and revoke.", flush=True)
 
 
 def check_updates(exe, root, folder, client, env):
@@ -346,7 +434,8 @@ def bench(exe, root, folder, client, env, count):
 
 
 def run(exe, root, command, count):
-    with Client(exe,root) as c, tempfile.TemporaryDirectory(dir=root) as scratch:
+    # Close the folder client before removing files it opened on Windows.
+    with tempfile.TemporaryDirectory(dir=root) as scratch, Client(exe,root) as c:
         folder=Path(scratch)
         env=dict(os.environ,FJORDCUT_STATE_DIR=str(folder/"state"),FJORDCUT_SMOKE_DIR=scratch)
         if command in ("gestures","all"):
@@ -386,6 +475,13 @@ def run(exe, root, command, count):
             check_feedback(exe,root,folder,c,env)
         if command in ("controls","all"):
             check_controls(exe,root,folder,c,env)
+        if command in ("mobile","all"):
+            # The extension test also signals completion with an "undone" file.
+            containers = ("mkv", "mp4") if sys.platform == "darwin" else ("mp4",)
+            for container in containers:
+                mobile = folder / f"mobile-{container}"
+                mobile.mkdir()
+                check_mobile(exe, root, mobile, c, env, container)
         if command in ("preview","all"):
             check_rounded_preview(exe,root,folder,c,env)
         if command in ("frames","all"):

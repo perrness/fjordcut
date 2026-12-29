@@ -140,6 +140,34 @@ static CIImage *GradeFrame(CIImage *frame, NSData *cube, NSUInteger dimension, d
     return frame;
 }
 
+// Offset the crop the user sees, even when the selected point is too
+// close to a source edge to be centered.
+static double OffsetPan(double automatic, double offset) {
+    double visible = fmin(1, fmax(-1, automatic));
+    return fmin(1, fmax(-1, visible + offset));
+}
+
+// All instructions for a shot (including segments under an overlay) share
+// one clock. Hold the nearest end when a trim extends past the analysis.
+static CGPoint Pan(FCInstruction *instruction, CMTime time) {
+    NSDictionary *clip = instruction.clip;
+    NSArray *keys = clip[@"motion"];
+    if (!keys.count) return CGPointMake([clip[@"pan_x"] doubleValue], [clip[@"pan_y"] doubleValue]);
+    double t = CMTimeGetSeconds(CMTimeSubtract(time, instruction.mainRange.start));
+    NSUInteger low = 0, high = keys.count;
+    while (low < high) {
+        NSUInteger mid = (low + high) / 2;
+        if ([keys[mid][0] doubleValue] < t) low = mid + 1;
+        else high = mid;
+    }
+    NSArray *a = keys[low ? low-1 : 0], *b = keys[MIN(low, keys.count-1)];
+    double f = a == b ? 0 : (t - [a[0] doubleValue]) / ([b[0] doubleValue] - [a[0] doubleValue]);
+    double x = (1-f)*[a[1] doubleValue] + f*[b[1] doubleValue];
+    double y = (1-f)*[a[2] doubleValue] + f*[b[2] doubleValue];
+    return CGPointMake(OffsetPan(x, [clip[@"pan_x"] doubleValue]),
+                       OffsetPan(y, [clip[@"pan_y"] doubleValue]));
+}
+
 static CIImage *Compose(FCInstruction *instruction, CIImage *frame, CGRect bounds,
                         AVAsynchronousVideoCompositionRequest *request) {
     CMTime time=request.compositionTime;
@@ -152,8 +180,9 @@ static CIImage *Compose(FCInstruction *instruction, CIImage *frame, CGRect bound
     CGRect extent = frame.extent;
     CGFloat sx=w/extent.size.width, sy=h/extent.size.height;
     CGFloat scale = ([clip[@"fill"] boolValue] ? MAX(sx,sy) : MIN(sx,sy)) * [clip[@"zoom"] doubleValue];
-    CGFloat x = (w-extent.size.width*scale)*(1+[clip[@"pan_x"] doubleValue])/2 - extent.origin.x*scale;
-    CGFloat y = (h-extent.size.height*scale)*(1-[clip[@"pan_y"] doubleValue])/2 - extent.origin.y*scale;
+    CGPoint pan = Pan(instruction, time);
+    CGFloat x = (w-extent.size.width*scale)*(1+pan.x)/2 - extent.origin.x*scale;
+    CGFloat y = (h-extent.size.height*scale)*(1-pan.y)/2 - extent.origin.y*scale;
     frame = [frame imageByApplyingTransform:CGAffineTransformMake(scale,0,0,scale,x,y)];
     frame = [frame imageByCroppingToRect:CGRectIntersection(bounds,frame.extent)];
     frame=GradeFrame(frame,instruction.cube,instruction.cubeSize,[clip[@"grade"][@"vignette"] doubleValue],bounds);

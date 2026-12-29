@@ -110,7 +110,7 @@ pub enum Response {
     Scopes(Box<Measurement>),
     Looks(LookKey, Vec<ColorImage>),
     Ready(u64, Result<Scene>),
-    Review(u64, Option<ColorImage>),
+    Frame(u64, Option<ColorImage>),
     Thumbnail(PathBuf, Ms, ColorImage),
     Skim(PathBuf, ColorImage),
     Waveform(PathBuf, Vec<f32>),
@@ -127,12 +127,64 @@ struct Request {
     bypass: bool,
 }
 
+pub(super) enum FrameSource {
+    Timeline(Arc<Project>, Ms),
+    Original(Box<crate::tracking::Target>),
+}
+
+type FrameRequest = (u64, FrameSource);
+
+/// One frame in the decoder and at most one waiting in the editor. An
+/// intermediate scrub position is obsolete as soon as the slider moves.
+pub(super) struct FrameQueue {
+    sender: mpsc::SyncSender<FrameRequest>,
+    busy: bool,
+    waiting: Option<FrameRequest>,
+    id: u64,
+}
+
+impl FrameQueue {
+    pub(super) fn new() -> (Self, Receiver<FrameRequest>) {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let queue = Self {
+            sender,
+            busy: false,
+            waiting: None,
+            id: 0,
+        };
+        (queue, receiver)
+    }
+
+    pub fn request(&mut self, project: Arc<Project>, time: Ms) -> u64 {
+        self.queue(FrameSource::Timeline(project, time))
+    }
+
+    pub fn original(&mut self, target: &crate::tracking::Target) -> u64 {
+        self.queue(FrameSource::Original(Box::new(target.clone())))
+    }
+
+    fn queue(&mut self, source: FrameSource) -> u64 {
+        self.id += 1;
+        self.waiting = Some((self.id, source));
+        if !self.busy {
+            self.ready();
+        }
+        self.id
+    }
+
+    pub fn ready(&mut self) {
+        self.busy = self
+            .waiting
+            .take()
+            .is_some_and(|frame| self.sender.send(frame).is_ok());
+    }
+}
+
 pub struct Workers {
     pub output: Receiver<Response>,
     sender: Sender<Response>,
     prepare: Sender<Request>,
-    review: Sender<(u64, Project, Ms)>,
-    request_id: u64,
+    pub(super) frames: FrameQueue,
     thumbs: Sender<(Media, Ms)>,
     skim: Sender<(Media, Ms)>,
     waves: Sender<Media>,
@@ -146,26 +198,23 @@ impl Workers {
     pub fn new(ctx: egui::Context) -> Self {
         let (sender, output) = mpsc::channel();
         let (prepare, requests) = mpsc::channel::<Request>();
-        let (review, frames) = mpsc::channel::<(u64, Project, Ms)>();
+        let (frames, requests_for_frames) = FrameQueue::new();
         let send = sender.clone();
         let repaint = ctx.clone();
         thread::spawn(move || {
-            while let Ok(mut request) = frames.recv() {
-                while let Ok(next) = frames.try_recv() {
-                    request = next;
+            for (id, source) in requests_for_frames {
+                let image = match source {
+                    FrameSource::Timeline(p, time) => {
+                        Scene::new(&p, 360, false).and_then(|s| s.frame(time))
+                    }
+                    FrameSource::Original(target) => target.frame(),
                 }
-                let (id, p, time) = request;
-                let image = Scene::new(&p, 360, false)
-                    .and_then(|s| s.frame(time))
-                    .and_then(|jpeg| media::decode(&jpeg))
-                    .map(|im| {
-                        ColorImage::from_rgb(
-                            [im.width() as usize, im.height() as usize],
-                            im.as_raw(),
-                        )
-                    })
-                    .ok();
-                if send.send(Response::Review(id, image)).is_err() {
+                .and_then(|jpeg| media::decode(&jpeg))
+                .map(|im| {
+                    ColorImage::from_rgb([im.width() as usize, im.height() as usize], im.as_raw())
+                })
+                .ok();
+                if send.send(Response::Frame(id, image)).is_err() {
                     break;
                 }
                 repaint.request_repaint();
@@ -295,20 +344,13 @@ impl Workers {
             output,
             sender,
             prepare,
-            review,
-            request_id: 0,
+            frames,
             thumbs,
             skim,
             waves,
             revision,
             ctx,
         }
-    }
-
-    pub fn review_frame(&mut self, p: &Project, time: Ms) -> u64 {
-        self.request_id += 1;
-        let _ = self.review.send((self.request_id, p.clone(), time));
-        self.request_id
     }
 
     pub fn find_links(&self, sources: Vec<Media>, id: Option<Id>, path: PathBuf) {

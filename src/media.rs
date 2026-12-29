@@ -16,9 +16,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 #[cfg(not(windows))]
 use std::{
+    collections::{BTreeMap, btree_map::Entry},
     ffi::{CStr, CString, c_char, c_void},
     os::fd::AsRawFd,
     ptr::NonNull,
+    sync::Arc,
 };
 use std::{
     ops::Range,
@@ -26,7 +28,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
 #[cfg(windows)]
-pub(crate) use windows::{Activity, Sampler, read_audio};
+pub(crate) use windows::{Activity, Sampler, read_audio, tracking_frames};
 #[cfg(windows)]
 pub use windows::{Scene, thumbnail};
 #[cfg(windows)]
@@ -233,17 +235,17 @@ pub(crate) struct Sampler(NonNull<c_void>, Ms);
 #[cfg(not(windows))]
 impl Sampler {
     pub fn open(m: &Media) -> Result<Self> {
-        Self::new(m, 224, false)
+        Self::new(m, 224, false, None)
     }
 
     pub fn inspect(m: &Media, width: u32) -> Result<Self> {
-        Self::new(m, width, true)
+        Self::new(m, width, true, None)
     }
 
-    fn new(m: &Media, width: u32, exact: bool) -> Result<Self> {
+    fn new(m: &Media, width: u32, exact: bool, progress: Option<&Progress>) -> Result<Self> {
         ensure!(m.kind == Kind::Video, "Expected video");
         ensure!((16..=1920).contains(&width), "Invalid sample size");
-        let path = string(&resolved(m)?)?;
+        let path = string(&resolve_with_progress(m, progress)?)?;
         Ok(Self(
             NonNull::new(unsafe { fc_sampler_open(path.as_ptr(), width, exact) })
                 .context("Cannot sample video")?,
@@ -371,6 +373,24 @@ pub fn decode(jpeg: &str) -> Result<image::RgbImage> {
     Ok(image::load_from_memory(&STANDARD.decode(jpeg)?)?.into_rgb8())
 }
 
+#[cfg(not(windows))]
+pub(crate) fn tracking_frames(
+    media: &Media,
+    start: Ms,
+    step: Ms,
+    count: Ms,
+    size: u32,
+    progress: &Progress,
+    mut consume: impl FnMut(image::RgbImage) -> Result<()>,
+) -> Result<()> {
+    let mut sampler = Sampler::new(media, size, true, Some(progress))?;
+    for i in 0..count {
+        progress.check()?;
+        consume(decode(&sampler.frame(start + step * i)?)?)?;
+    }
+    Ok(())
+}
+
 fn apply_grade(
     p: &Project,
     grade: Grade,
@@ -487,6 +507,15 @@ fn plan(p: &Project, height: u32, bypass: bool) -> Result<(Value, Vec<Table>)> {
     plan_with(p, height, bypass, resolved)
 }
 
+fn visual_clip(c: &Clip, media: &Media, aspect: Aspect) -> Result<Value> {
+    let mut item = serde_json::to_value(c)?;
+    if !c.tracking.is_empty() {
+        item.as_object_mut().unwrap().remove("tracking");
+        item["motion"] = json!(c.motion(media, aspect));
+    }
+    Ok(item)
+}
+
 fn plan_with(
     p: &Project,
     height: u32,
@@ -512,7 +541,7 @@ fn plan_with(
     let mut camera_start = None;
     for (i, c) in rendered.iter().enumerate() {
         let media = p.media(c.media)?;
-        let mut item = serde_json::to_value(c)?;
+        let mut item = visual_clip(c, media, p.aspect)?;
         let path = locate(media)?;
         item["path"] = json!(path);
         item["at_ms"] = json!(at);
@@ -679,6 +708,7 @@ impl SpeechMix {
 pub struct Scene {
     pub(crate) handle: NonNull<c_void>,
     duration: Ms,
+    originals: Arc<BTreeMap<Id, u64>>,
 }
 
 // A prepared scene moves to a single consumer. No shared Rust references
@@ -771,8 +801,26 @@ impl Scene {
             [180, 270, 360, 480, 540, 720, 1080, 1440, 2160].contains(&height),
             tr("Ugyldig oppløsning", "Invalid resolution")
         );
-        let (plan, tables) = plan(p, height, bypass)?;
-        Self::build(None, p.duration(), plan, &tables)
+        // Record each original once, before resolving any local working
+        // copies. A replacement can leave the project and path unchanged.
+        let mut originals = BTreeMap::new();
+        for c in &p.clips {
+            if let Entry::Vacant(entry) = originals.entry(c.media) {
+                let path = &p.media(c.media)?.path;
+                entry.insert(formats::source_key(path).with_context(|| {
+                    crate::language::translated!(
+                        "Fant ikke {}",
+                        "Could not find {}",
+                        path.display()
+                    )
+                })?);
+            }
+        }
+        let (mut plan, tables) = plan(p, height, bypass)?;
+        plan["originals"] = json!(originals);
+        let mut scene = Self::build(None, p.duration(), plan, &tables)?;
+        scene.originals = Arc::new(originals);
+        Ok(scene)
     }
 
     pub(crate) fn review_preview(p: &Project, progress: &Progress) -> Result<Self> {
@@ -876,7 +924,11 @@ impl Scene {
             )
         };
         if let Some(handle) = NonNull::new(ptr) {
-            Ok(Self { handle, duration })
+            Ok(Self {
+                handle,
+                duration,
+                originals: base.map(|s| s.originals.clone()).unwrap_or_default(),
+            })
         } else {
             unsafe {
                 answer::<()>(message)?;
@@ -897,6 +949,7 @@ impl Scene {
         Self {
             handle: self.handle,
             duration: self.duration,
+            originals: self.originals.clone(),
         }
     }
 
@@ -946,12 +999,21 @@ impl Scene {
                 zoom: c.zoom,
                 pan_x: c.pan_x,
                 pan_y: c.pan_y,
+                tracking: c.tracking.clone(),
                 ..old.clone()
             };
             if &styled != c {
                 return Ok(None);
             }
-            let mut item = serde_json::to_value(c)?;
+            // A new track may have been analysed against a replacement
+            // recording. Reusing the old composition would show the old take.
+            let media = p.media(c.media)?;
+            if (!c.tracking.is_empty() || !old.tracking.is_empty())
+                && self.originals.get(&c.media) != Some(&formats::source_key(&media.path)?)
+            {
+                return Ok(None);
+            }
+            let mut item = visual_clip(c, media, p.aspect)?;
             apply_grade(p, c.grade, &mut item, bypass, &mut grades, &mut tables)?;
             changes.insert(index.to_string(), item);
         }

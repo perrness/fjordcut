@@ -15,6 +15,8 @@ pub(super) struct Pick {
     pub duration_ms: Option<Ms>,
     /// Optional source time within this sample to center the excerpt on.
     pub focus_ms: Option<Ms>,
+    /// Fill the frame and centre this point [x,y] in the original image (0..1 from top left).
+    pub subject: Option<[f64; 2]>,
 }
 
 #[derive(Serialize, Debug)]
@@ -23,6 +25,8 @@ pub(super) struct Shot {
     pub media: Id,
     pub in_ms: Ms,
     pub out_ms: Ms,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<[f64; 2]>,
 }
 
 fn auto(samples: &[Candidate], target: Ms, shot_ms: Ms, keep: &HashSet<usize>) -> Vec<Pick> {
@@ -77,6 +81,7 @@ fn auto(samples: &[Candidate], target: Ms, shot_ms: Ms, keep: &HashSet<usize>) -
             sample_id: c.id,
             duration_ms: None,
             focus_ms: None,
+            subject: None,
         })
         .collect()
 }
@@ -150,6 +155,7 @@ fn plan(
                 media: c.media,
                 in_ms: start,
                 out_ms: start + length,
+                subject: pick.subject,
             }
         })
         .collect())
@@ -321,6 +327,7 @@ pub(super) fn story(
                     sample_id,
                     duration_ms: None,
                     focus_ms: None,
+                    subject: None,
                 },
                 Choice::Timed(p) => p,
             })
@@ -598,19 +605,23 @@ mod tests {
                 sample_id: 2,
                 duration_ms: Some(12000),
                 focus_ms: Some(15000),
+                subject: Some([0.15, 0.6]),
             },
             Pick {
                 sample_id: 3,
                 duration_ms: None,
                 focus_ms: None,
+                subject: None,
             },
             Pick {
                 sample_id: 1,
                 duration_ms: None,
                 focus_ms: Some(14999),
+                subject: None,
             },
         ];
         let result = plan(&frames, 20001, 8000, Some(picks.clone()))?;
+        assert_eq!(result[0].subject, Some([0.15, 0.6]));
         let intervals = result
             .iter()
             .map(|c| (c.in_ms, c.out_ms))

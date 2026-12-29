@@ -370,6 +370,41 @@ def blocked_export(exe, root, mode):
         print(f"Pass: stalled 25 fps export ({mode}).",flush=True)
 
 
+def cancel_tracking_conversion(exe, root):
+    # A previously imported MKV may need its working copy rebuilt on a new Mac.
+    # Start directly from an agent's chosen point, with an empty media cache.
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        folder = Path(tmp)
+        shutil.copyfile(root/"sky.mkv", folder/"sky.mkv")
+        project = "Tracking.fjord"
+        with Client(exe, folder) as c:
+            c.call("create_project", project=project)
+            c.call("import_media", project=project, revision=1, paths=["sky.mkv"])
+            c.call("edit_timeline", project=project, revision=2, edits=[dict(op="append", media=1)])
+            assert c.call("get_project", project=project)["project"]["media"][0]["prepared"]
+        marker = folder/"converting"
+        shim = folder/"slow-ffmpeg"
+        shim.write_text("""#!/bin/sh
+case " $* " in
+    *" -map_chapters "*) : > "$TEST_CONVERTING"; exec /bin/sleep 6 ;;
+esac
+exec "$FFMPEG" "$@"
+""")
+        shim.chmod(0o700)
+        with patch.dict(os.environ, FJORDCUT_FFMPEG=str(shim), TEST_CONVERTING=str(marker),
+                        FJORDCUT_CACHE_DIR=str(folder/"empty")), Client(exe, folder) as c:
+            job = c.call("track_subject", project=project, revision=3, id=2, subject=[0.5, 0.5])
+            token = dict(tracking_id=job["tracking_id"])
+            deadline = time.monotonic() + 15
+            while not marker.exists():
+                state = c.call("tracking_status", **token, wait_ms=100)
+                assert state["status"] == "tracking" and time.monotonic() < deadline, state
+            stopped = c.call("cancel_tracking", **token, wait_ms=2000)
+            assert stopped["status"] == "cancelled", stopped
+            assert c.call("get_project", project=project)["revision"] == 3
+        print("Pass: cancelled subject tracking during media conversion.", flush=True)
+
+
 def blocked_music_analysis(exe, root, action):
     # A reader waiting for a song must wake up even if the decoder still
     # holds its private copy of the output descriptor.
@@ -412,6 +447,7 @@ if __name__=="__main__":
         if sys.argv[3:]:
             sys.exit(0)
     if not sys.argv[3:]:
+        cancel_tracking_conversion(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
         for action in ("cancel", "disconnect", "timeout"):
             blocked_music_analysis(Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve(),action)
             for stage in ("setup-", "", "camera-", "audio-", "stream-"):

@@ -42,6 +42,20 @@ def generate(folder):
     )
 
 
+def moving(folder):
+    """Distinctive red subject travelling across a wide shot and back."""
+    name = "Rød jakke.mp4"
+    subprocess.run([os.environ.get("FFMPEG", "ffmpeg"), "-hide_banner", "-loglevel", "error",
+        "-nostdin", "-y", "-f", "lavfi", "-i", "color=#154686:s=640x360:r=25:d=4",
+        "-f", "lavfi", "-i", "color=red:s=48x60:r=25:d=4,drawbox=x=0:y=0:w=8:h=60:c=white:t=fill,"
+        "drawbox=x=0:y=0:w=48:h=10:c=yellow:t=fill",
+        "-f", "lavfi", "-i", "sine=f=520:r=48000:d=4",
+        "-filter_complex", "[0:v][1:v]overlay=x=296-150*cos(PI*t/2):y=150+50*sin(PI*t/2)",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", name],
+        cwd=folder, check=True, timeout=60)
+    return name
+
+
 def clicks(folder):
     import array
     import math

@@ -52,6 +52,19 @@ fn extension_connects_without_granting_access_to_a_folder() -> Result<()> {
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|t| t["name"] == "get_shared_project"));
     assert!(tools.iter().any(|t| t["name"] == "edit_timeline"));
+    for name in [
+        "track_subject",
+        "tracking_status",
+        "cancel_tracking",
+        "apply_tracking",
+    ] {
+        assert!(tools.iter().any(|t| {
+            t["name"] == name
+                && t["inputSchema"]["required"]
+                    .as_array()
+                    .is_some_and(|fields| fields.contains(&json!("share_id")))
+        }));
+    }
     assert!(!tools.iter().any(|t| t["name"] == "list_files"));
     assert_eq!(replies[2]["result"]["isError"], true);
     assert!(

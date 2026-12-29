@@ -130,6 +130,10 @@ pub(super) enum Edit {
         zoom: Option<f64>,
         pan_x: Option<f64>,
         pan_y: Option<f64>,
+        /// Return to fixed pan. While tracking, pan is an offset. Fit and a static subject also remove the track.
+        stop_tracking: Option<bool>,
+        /// Centre [x,y] from the original frame (0..1 from top left). Implies fill. Omit pan_x and pan_y.
+        subject: Option<[f64; 2]>,
     },
     /// Store a complete editable grade, including a camera LUT, in this project.
     SavePreset { id: Id, name: String },
@@ -171,6 +175,8 @@ pub(super) enum Edit {
     /// Set project format. fps_milli is one of 23976, 24000, 25000, 29970, 30000, 50000, 59940, 60000.
     Format {
         aspect: Option<Aspect>,
+        /// Convert an existing cut to 9:16 with fill or fit. Omit aspect. Preserves existing portrait framing.
+        mobile: Option<MobileFraming>,
         fps_milli: Option<u32>,
         name: Option<String>,
     },
@@ -205,7 +211,7 @@ impl Edit {
                         self,
                         Self::Trim { .. }
                             | Self::Mix { .. }
-                            | Self::Transform { .. }
+                            | Self::Transform { subject: None, .. }
                             | Self::Overlay { layer: None, .. }
                     )),
             "Unsupported review field"
@@ -436,13 +442,33 @@ impl Edit {
                 zoom,
                 pan_x,
                 pan_y,
+                stop_tracking,
+                subject,
             } => {
                 let c = p
                     .clips
                     .iter_mut()
                     .find(|c| c.id == id)
                     .context(tr("Ukjent klipp", "Unknown clip"))?;
-                assign!(c, speed, fill, zoom, pan_x, pan_y);
+                assign!(c, speed, zoom, pan_x, pan_y);
+                if let Some(fill) = fill {
+                    c.set_fill(fill);
+                }
+                if stop_tracking == Some(true) {
+                    c.tracking.clear();
+                }
+                if let Some(point) = subject {
+                    ensure!(
+                        fill != Some(false) && pan_x.is_none() && pan_y.is_none(),
+                        "Use subject without pan_x, pan_y or fill=false"
+                    );
+                    let source = p
+                        .media
+                        .iter()
+                        .find(|m| m.id == c.media)
+                        .context("Missing video")?;
+                    c.center_subject(source, p.aspect, point)?;
+                }
             }
             Self::SavePreset { id, name } => {
                 let grade = *p.grade(id).context("Unknown clip or video layer")?;
@@ -594,9 +620,14 @@ impl Edit {
             }
             Self::Format {
                 aspect,
+                mobile,
                 fps_milli,
                 name,
             } => {
+                if let Some(framing) = mobile {
+                    ensure!(aspect.is_none(), "Choose either mobile or aspect");
+                    p.set_mobile(framing);
+                }
                 assign!(p, aspect, fps_milli, name);
             }
         }

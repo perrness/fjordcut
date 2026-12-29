@@ -480,19 +480,28 @@ impl Scan {
         Ok((result, sheet))
     }
 
-    pub fn storyboard(&self, plan: &[Shot], n: usize) -> Result<String> {
+    pub fn storyboard(&self, plan: &[Shot], n: usize, cut: Option<&Project>) -> Result<String> {
         ensure!((1..=PAGE).contains(&n), "Use 1–20 frames");
-        let lock = self.state.lock().unwrap();
         let n = n.min(plan.len());
-        let frames = (0..n)
-            .map(|i| {
-                let pos = if n == 1 {
-                    0
-                } else {
-                    i * (plan.len() - 1) / (n - 1)
-                };
-                lock.frames[plan[pos].sample_id - 1].clone()
-            })
+        let positions = (0..n).map(|i| i * (plan.len() - 1) / (n - 1).max(1));
+        if let Some(p) = cut {
+            // The source thumbnail cannot show what a vertical crop removes.
+            // Keep the sample IDs so a client can revise its picks before saving.
+            let scene = media::Scene::new(p, 270, false)?;
+            let times: Vec<_> = p.positions().map(|(at, c)| at + c.duration() / 2).collect();
+            let mut frames = Vec::new();
+            for i in positions {
+                frames.push((plan[i].sample_id, times[i], scene.frame(times[i])?));
+            }
+            let refs = frames
+                .iter()
+                .map(|(id, at, jpg)| (*id, *at, jpg.as_str()))
+                .collect::<Vec<_>>();
+            return sheet(&refs);
+        }
+        let lock = self.state.lock().unwrap();
+        let frames = positions
+            .map(|pos| lock.frames[plan[pos].sample_id - 1].clone())
             .collect::<Vec<_>>();
         drop(lock);
         contact_sheet(&frames)
@@ -635,29 +644,35 @@ fn contact_sheet(selected: &[Arc<Frame>]) -> Result<String> {
 pub(super) fn sheet(selected: &[(usize, Ms, &str)]) -> Result<String> {
     ensure!((1..=PAGE).contains(&selected.len()), "Choose 1–20 frames");
     let columns = (selected.len() as u32).min(4);
+    let first = media::decode(selected[0].2)?;
+    let (w, h) = if first.height() > first.width() {
+        (162, 288)
+    } else {
+        (224, 126)
+    };
+    let images = std::iter::once(Ok(first)).chain(selected[1..].iter().map(|s| media::decode(s.2)));
     let mut result = RgbImage::from_pixel(
-        232 * columns,
-        150 * (selected.len() as u32).div_ceil(columns),
+        (w + 8) * columns,
+        (h + 24) * (selected.len() as u32).div_ceil(columns),
         Rgb([22, 24, 29]),
     );
-    for (i, &(id, at, source)) in selected.iter().enumerate() {
-        let image = media::decode(source)?;
-        let tile = image::DynamicImage::ImageRgb8(image)
-            .thumbnail(224, 126)
+    for (i, (&(id, at, _), image)) in selected.iter().zip(images).enumerate() {
+        let tile = image::DynamicImage::ImageRgb8(image?)
+            .thumbnail(w, h)
             .into_rgb8();
-        let x = (i as u32 % columns) * 232;
-        let y = (i as u32 / columns) * 150;
+        let x = (i as u32 % columns) * (w + 8);
+        let y = (i as u32 / columns) * (h + 24);
         image::imageops::replace(
             &mut result,
             &tile,
-            (x + 4 + (224 - tile.width()) / 2) as i64,
-            (y + 2 + (126 - tile.height()) / 2) as i64,
+            (x + 4 + (w - tile.width()) / 2) as i64,
+            (y + 2 + (h - tile.height()) / 2) as i64,
         );
         let t = at / 1000;
         stamp(
             &mut result,
             x + 8,
-            y + 132,
+            y + h + 6,
             &format!(
                 "{:04}   {:02}:{:02}:{:02}",
                 id,

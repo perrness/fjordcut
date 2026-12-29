@@ -61,6 +61,13 @@ impl Panel {
     }
 
     #[cfg(all(feature = "ui-test", not(windows)))]
+    pub fn chroma(&self) -> Option<(Ms, f32)> {
+        self.sample
+            .as_ref()
+            .map(|s| (s.at, s.values.mean_chroma_pct))
+    }
+
+    #[cfg(all(feature = "ui-test", not(windows)))]
     pub fn ready(&self) -> bool {
         self.sample.is_some()
     }

@@ -140,6 +140,8 @@ Click the project name and choose **Find missing files in a folder** to reconnec
 
 ## Formats
 
+In builds from `main`, choose **Export → Mobile 9:16** for a 1080 × 1920 MP4 for Instagram Reels, YouTube Shorts or TikTok. Scrub the preview to check the crop. For individual adjustments choose **Create mobile copy** above the viewer, then drag the picture in each shot. To follow a moving person, choose **Clip → Track subject**, click a distinctive detail in the original frame and review the crop before applying it. A [connected agent](docs/MCP.md#follow-a-moving-subject) can also track a subject without splitting the shot.
+
 On Windows, Fjordcut uses bundled FFmpeg and FFprobe executables. On Mac, Fjordcut uses the macOS media frameworks for compatible media, including many H.264, HEVC and ProRes files. When necessary, FFmpeg creates a local working copy under `~/Library/Caches/Fjordcut`. The first conversion can take time and disk space. Original media is preserved.
 
 The [import list](src/media.rs) includes MP4, MOV, MKV, MXF, WebM, AVI, MPEG-TS, MTS, WAV, AIFF, AAC, MP3, FLAC, Ogg, Opus, PNG, JPEG, HEIC, TIFF, WebP and GIF. The actual streams must be decodable. Encrypted media, proprietary camera formats and some codec combinations may fail. Fjordcut uses one video stream and the first audio track in each file.

@@ -11,7 +11,8 @@ static AVURLAsset *Source(NSMutableDictionary *loaded, NSString *path, NSError *
     dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 256; });
     NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:error];
     if (!attrs) return nil;
-    NSArray *key = @[path, attrs.fileModificationDate, @(attrs.fileSize)];
+    NSArray *key = @[path, @(attrs.fileSystemNumber), @(attrs.fileSystemFileNumber),
+                     attrs.fileModificationDate, @(attrs.fileSize)];
     AVURLAsset *asset = [cache objectForKey:key];
     if (!asset) {
         asset = Asset(path);
@@ -371,6 +372,8 @@ static FCScene *Build(NSDictionary *plan, NSArray *tables, NSError **error) {
     AVMutableCompositionTrack *main = [composition addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:1];
     NSMutableArray *instructions = [NSMutableArray array], *timeline = [NSMutableArray array];
     [timeline addObject:@[plan[@"fps_num"],plan[@"fps_den"]]];
+    // A new file at the same URL must also replace the AVPlayerItem.
+    if (plan[@"originals"]) [timeline addObject:plan[@"originals"]];
     CMTime cursor=kCMTimeZero;
     NSMutableData *changes=nil;
     NSArray *clips=plan[@"clips"];
