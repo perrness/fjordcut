@@ -39,9 +39,7 @@ class VersionTests(unittest.TestCase):
             (root / "docs").mkdir()
             windows = root / "docs/Windows.md"
             windows.write_text(
-                "The release code is on the [Windows release branch]"
-                "(https://github.com/perrness/fjordcut/tree/release/windows-0.1.6). "
-                "The original v0.1.6 tag identifies the Mac build.\n"
+                (ROOT / "docs/Windows.md").read_text() + "\n"
                 "From 0.1.6, choose Update available.\n"
                 "https://github.com/perrness/fjordcut/releases/download/v0.1.6/"
                 "Fjordcut-0.1.6-Windows-codec-sources.tar\n")
@@ -60,10 +58,12 @@ class VersionTests(unittest.TestCase):
             notice = windows.read_text()
             self.assertIn("github.com/perrness/fjordcut/tree/v65535.65535.65535", notice)
             self.assertIn(f"scripts/release.py stamp 65535.65535.65535 {build}", notice)
-            self.assertNotIn("release/windows-", notice)
-            self.assertNotIn("The original v0.1.6", notice)
+            self.assertNotIn("For the original Windows packages", notice)
+            self.assertEqual(notice.count("scripts/release.py stamp "), 1)
             self.assertIn("From 0.1.6, choose Update available.", notice)
             self.assertIn("v65535.65535.65535/Fjordcut-65535.65535.65535-Windows-codec-sources.tar", notice)
+            release.stamp(root, "65535.65535.65535", build)
+            self.assertEqual(windows.read_text(), notice)
 
 
 def feed(v="0.1.5", build=6, size=11):

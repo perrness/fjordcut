@@ -52,7 +52,7 @@ jobs:
           if [[ "$WINDOWS" == true ]]; then
             scripts/setup-release-tools.sh --windows
           else
-            echo "::notice::No Windows port on main yet. Building macOS only."
+            echo "::notice::No Windows sources in this checkout. Building macOS only."
             scripts/setup-release-tools.sh
           fi
       - name: Check the stamped sources

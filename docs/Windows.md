@@ -31,9 +31,9 @@ In builds from main, choose **MCP**, select the folder containing your project a
 
 ## Build from source
 
-The manual release workflow builds both platforms from the same commit on main. It cross-compiles Windows x64 on an Apple Silicon Mac.
+Develop macOS and Windows together on `main`. The manual release workflow cross-compiles Windows x64 on an Apple Silicon Mac from the same commit as the Mac app.
 
-The release code for the package described here is on the [Windows release branch](https://github.com/perrness/fjordcut/tree/release/windows-0.1.6). The original v0.1.6 tag identifies the Mac build.
+For the original Windows packages, see the source for [0.1.5](https://github.com/perrness/fjordcut/tree/4e062ed9f72646453feb6e4b97e143a4faa1fce0) or [0.1.6](https://github.com/perrness/fjordcut/tree/c47531c67cc36f21261ef580a85009ac8f5b3ff4). The tags for those versions identify the Mac builds. <!-- release-source -->
 
 Install Xcode command line tools, Rust 1.92.0, Python 3.10 or later, pkg-config, CMake 3.31, Ninja, Meson 1.9, NASM 3.02 and Wine with x64 support. Add the bin directory from [LLVM-MinGW 20261215 for macOS](https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-macos-universal.tar.xz) to PATH. The archive SHA-256 is b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c.
 
@@ -50,6 +50,17 @@ To rebuild FFmpeg and FFprobe alone, extract the matching `-Windows-codec-source
 ## Publish a signed update
 
 Use the [manual release workflow](https://github.com/perrness/fjordcut/blob/main/docs/Releases.md) on main. It signs the version, ZIP length and SHA-256 and publishes the Windows ZIP, signed JSON and matching codec sources alongside the Mac files. Use a higher version for each update. Do not repack the signed ZIP or edit its JSON. The Windows updater checks the 20 most recent releases for a newer signed Windows build.
+
+## Run Rust tests on Windows
+
+[Checks](https://github.com/perrness/fjordcut/blob/main/.github/workflows/checks.yml) runs the shared and Windows-specific Rust tests on a Windows x64 runner. To run them locally, use an x64 Visual Studio developer shell with the Windows SDK (`rc.exe`) and Rust via rustup. From the repository root, copy two files from an extracted Fjordcut package and run the suite in PowerShell.
+
+    $app = 'C:\Apps\Fjordcut'
+    $deps = 'target\release\deps'
+    New-Item -ItemType Directory -Force "$deps\Resources\Fonts", "$deps\bin" | Out-Null
+    Copy-Item "$app\Resources\Fonts\NotoSansCJKsc-Regular.otf" "$deps\Resources\Fonts"
+    Copy-Item "$app\bin\ffmpeg.exe" "$deps\bin"
+    cargo test --release --locked
 
 ## Test a package
 

@@ -25,3 +25,33 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo test --release --locked
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Locate the Windows SDK resource compiler for build.rs
+        shell: pwsh
+        run: |
+          $rc = Get-Item "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$rc) { throw "Windows SDK resource compiler not found" }
+          $rc.DirectoryName >> $env:GITHUB_PATH
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Prepare the subtitle font and FFmpeg for Rust tests
+        shell: bash
+        run: |
+          bash scripts/setup-windows-font.sh
+          deps=target/release/deps
+          mkdir -p "$deps/Resources/Fonts" "$deps/bin"
+          cp target/windows-fonts/NotoSansCJKsc-Regular.otf "$deps/Resources/Fonts/"
+          # Test dependency only. Release builds compile their own codecs.
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
+            https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip \
+            -o target/ffmpeg.zip
+          echo 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd  target/ffmpeg.zip' | sha256sum -c -
+          unzip -j target/ffmpeg.zip '*/bin/ffmpeg.exe' -d "$deps/bin"
+      - run: cargo test --release --locked

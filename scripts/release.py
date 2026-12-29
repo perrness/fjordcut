@@ -122,13 +122,13 @@ def stamp(root, v, build):
             edits[path] = re.sub(rf"(?<=github\.com/{REPO}/)(releases/tag|releases/download|blob)/v{SEMVER}\b",
                                  rf"\1/v{v}", edits[path])
             if name == "docs/Windows.md":
-                # The first Windows packages came from separate release branches.
-                edits[path] = re.sub(
-                    rf"\[Windows release branch\]\(https://github\.com/{REPO}/tree/release/windows-{SEMVER}\)"
-                    rf"(?:\. The original v{SEMVER} tag identifies the Mac build)?",
-                    f"[release tag](https://github.com/{REPO}/tree/v{v}). "
-                    f"Run `python3 scripts/release.py stamp {v} {build}` in a fresh checkout of that tag before building",
+                # Keep the marker so a stamped checkout can be stamped again.
+                edits[path], count = re.subn(
+                    r"(?m)^.* <!-- release-source -->$",
+                    f"Check out the [release tag](https://github.com/{REPO}/tree/v{v}) "
+                    f"and run `python3 scripts/release.py stamp {v} {build}` before building. <!-- release-source -->",
                     edits[path])
+                require(count == 1, "Expected one release source line in docs/Windows.md")
     require(f"Fjordcut-{v}-codec-sources.tar" in edits[root / "THIRD_PARTY.md"],
             "Missing corresponding source notice")
     for path, contents in edits.items():
@@ -161,7 +161,7 @@ def plan(v, draft_id=None, *, dry_run=False):
     comparison = api(f"compare/{latest['tag_name']}...{sha}?per_page=1")
     require(comparison["status"] in ("ahead", "identical"),
             "The selected commit does not include the latest release. Start a fresh run from main")
-    # A build-only rehearsal can run on Mac sources while the port is on its own branch.
+    # A build-only rehearsal can use a checkout with no Windows sources.
     # A partial port always fails. Publishing never opts into this exception.
     windows_files = [Path(p) for p in ("scripts/build-windows.sh", "scripts/package-windows.py",
                                        "src/ui/windows_updates.rs", "src/ui/windows_package.rs")]
@@ -170,7 +170,7 @@ def plan(v, draft_id=None, *, dry_run=False):
         require(all(p.is_file() for p in windows_files), "Incomplete Windows builder or signed updater on main")
     elif any(a["name"].endswith("-Windows-x64.json") for r in releases
              if not r["draft"] and not r["prerelease"] for a in r["assets"]):
-        reason = "Publishing is blocked until the Windows builder and signed updater are merged into main."
+        reason = "Publishing is blocked because the Windows builder and signed updater are missing from main."
         require(dry_run, reason)
         print(f"::warning::Mac-only dry run. {reason}")
         report(f"**Mac-only dry run.** {reason}")
