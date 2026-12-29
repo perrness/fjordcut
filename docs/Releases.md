@@ -7,7 +7,8 @@ Merge changes as they are ready. Pull requests and pushes to `main` run [Checks]
 1. Open [Actions → Release Fjordcut](https://github.com/perrness/fjordcut/actions/workflows/release.yml) and choose **Run workflow** on **main**.
 2. Enter the next stable version, for example `0.2.0`. Use three numbers without a `v` prefix. No version bump commit or local build is needed.
 3. Leave **Test the build only** off to publish directly after the checks. Turn it on to rehearse the build without the production secret, tag or release.
-4. Start the run. The selected commit stays fixed even if another change lands on `main` during the build. Once the run succeeds, check [Latest](https://github.com/perrness/fjordcut/releases/latest) and try **Check for Updates** from the previous version with a disposable project.
+4. Leave **Compile all codecs from source** off for a normal release. Turn it on to exercise both codec builds or prepare a new set of verified codecs.
+5. Start the run. The selected commit stays fixed even if another change lands on `main` during the build. Once the run succeeds, check [Latest](https://github.com/perrness/fjordcut/releases/latest) and try **Check for Updates** from the previous version with a disposable project.
 
 GitHub generates release notes from the changes. Give merged pull requests useful titles. Use a higher version for a correction. Installed clients ignore downgrades.
 
@@ -40,7 +41,7 @@ The protected signer takes the key from the environment and pipes it into the pi
 
 The runner reads the last published Mac appcast, increments the integer Sparkle build and stamps the chosen version into Cargo.toml, Cargo.lock, Info.plist and packaged notices. The release tag points to the original `main` commit. To reproduce the version metadata in a disposable checkout of that tag, run `python3 scripts/release.py stamp 0.2.0 8` with the actual version and the value of `sparkle:version` in that release's appcast. Then follow [the local build instructions](Development.md).
 
-Both platforms build from the same commit on `main` for rehearsals and publication. The Windows builder cross-compiles with LLVM-MinGW, checks its binaries and runs the Windows updater tests with Wine. A Windows runner then opens the packaged example through the CLI and tests export.
+The Mac and Windows builders run in parallel from the same commit, version and build number. Both use the same Mac FFmpeg to generate the editable example. The Windows builder cross-compiles with LLVM-MinGW, checks its binaries and runs the Windows updater tests with Wine. A Windows runner then opens the packaged example through the CLI and tests export. Signing waits for both platforms and publishing uses the exact archives passed to the signer.
 
 If Windows sources are missing, restore them on `main` before publishing. A partial Windows build setup fails both modes. With all Windows build and updater files absent, a Mac-only rehearsal can still run with a warning.
 
@@ -51,6 +52,14 @@ If Windows sources are missing, restore them on `main` before publishing. A part
 | All | `SHA256SUMS.txt` covering every other asset |
 
 The appcast points at the exact versioned Mac ZIP. The Windows record signs the product, version, size and digest of its ZIP with the same key. The workflow checks the remote draft's target commit, exact file list, upload states, lengths and SHA-256 digests before publishing it as the latest stable release. Never rename, repack or replace a published file.
+
+## Reusing codec builds
+
+[release_codecs.py](../scripts/release_codecs.py) pins the SHA-256 of the release ZIP and matching codec source archive for each platform. It checks both files before extracting FFmpeg, Windows FFprobe, upstream sources and license files. The builders compile the editor and speech helpers and generate new packages, notices and checksums on every run.
+
+Changing a codec script or the release tool setup triggers a source build for the affected platform. A failed download also falls back to a source build. A checksum mismatch stops the run. Investigate the mismatch before retrying.
+
+To refresh the pins, publish a release with **Compile all codecs from source** enabled. In a separate change, update the commit, version, script hashes and four asset hashes together. Check the hashes against that release's `SHA256SUMS.txt` and run **Test the build only** with codec reuse enabled to verify both packages.
 
 ## Recover from an interrupted run
 

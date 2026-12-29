@@ -12,6 +12,10 @@ on:
         description: 'Test the build only. Skip production signing and publishing.'
         type: boolean
         default: false
+      rebuild_codecs:
+        description: 'Compile all codecs from source even when verified binaries are available.'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,16 +25,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  plan:
     runs-on: macos-26
-    timeout-minutes: 150
+    timeout-minutes: 60
     env:
       JOBS: '3'
     outputs:
       version: ${{ steps.plan.outputs.version }}
       build: ${{ steps.plan.outputs.build }}
       windows: ${{ steps.plan.outputs.windows }}
-      packages: ${{ steps.upload.outputs.artifact-id }}
+      codecs: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,19 +46,53 @@ jobs:
           VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release.py plan "$VERSION" ${{ inputs.dry_run && '--dry-run' || '' }}
-      - name: Prepare the release checkout
+      - if: steps.plan.outputs.windows == 'false'
+        run: echo "::notice::No Windows sources in this checkout. Building macOS only."
+      - name: Restore the verified Mac codecs and sources
+        if: ${{ !inputs.rebuild_codecs }}
         env:
-          VERSION: ${{ steps.plan.outputs.version }}
-          BUILD: ${{ steps.plan.outputs.build }}
-          WINDOWS: ${{ steps.plan.outputs.windows }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_codecs.py
+      - name: Prepare tools for a fresh codec build if needed
+        run: test -x target/distribute/ffmpeg || scripts/setup-release-tools.sh
+      - name: Provide the same host FFmpeg for both sample projects
         run: |
+          test -x target/distribute/ffmpeg || scripts/build-codecs.sh
+          codesign --verify --strict target/distribute/ffmpeg
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-codecs-${{ github.run_attempt }}
+          path: target/distribute/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+
+  macos:
+    needs: plan
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      JOBS: '3'
+      VERSION: ${{ needs.plan.outputs.version }}
+      BUILD: ${{ needs.plan.outputs.build }}
+    outputs:
+      packages: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.codecs }}
+          merge-multiple: true
+          path: target/distribute
+      - name: Prepare the Mac release checkout
+        run: |
+          chmod +x target/distribute/ffmpeg
           python3 scripts/release.py stamp "$VERSION" "$BUILD"
-          if [[ "$WINDOWS" == true ]]; then
-            scripts/setup-release-tools.sh --windows
-          else
-            echo "::notice::No Windows sources in this checkout. Building macOS only."
-            scripts/setup-release-tools.sh
-          fi
+          scripts/setup-release-tools.sh
       - name: Check the stamped sources
         run: |
           python3 tests/test_release.py
@@ -69,19 +107,57 @@ jobs:
         run: |
           scripts/build-app.sh
           scripts/package.sh --prepare
-      - name: Cross-build the portable Windows package from the same sources
-        if: steps.plan.outputs.windows == 'true'
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-packages-${{ github.run_attempt }}
+          path: dist/candidate/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+
+  cross:
+    needs: plan
+    if: needs.plan.outputs.windows == 'true'
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      JOBS: '3'
+      VERSION: ${{ needs.plan.outputs.version }}
+      BUILD: ${{ needs.plan.outputs.build }}
+    outputs:
+      packages: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.codecs }}
+          merge-multiple: true
+          path: target/distribute
+      - name: Prepare the Windows release checkout
+        run: |
+          chmod +x target/distribute/ffmpeg
+          python3 scripts/release.py stamp "$VERSION" "$BUILD"
+          scripts/setup-release-tools.sh --windows
+      - name: Restore the verified Windows codecs and sources
+        if: ${{ !inputs.rebuild_codecs }}
         env:
-          VERSION: ${{ steps.plan.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_codecs.py --windows
+      - name: Cross-build the portable Windows package from the same sources
+        env:
           FFMPEG: ${{ github.workspace }}/target/distribute/ffmpeg
         run: |
           export PATH="$WINDOWS_BIN:$PATH"
           cargo fetch --locked --target x86_64-pc-windows-gnullvm
           scripts/build-windows.sh
+          mkdir dist/candidate
           mv "dist/release/Fjordcut-$VERSION-Windows-x64.zip" \
              "dist/release/Fjordcut-$VERSION-Windows-codec-sources.tar" dist/candidate/
       - name: Test the Windows updater under Wine
-        if: steps.plan.outputs.windows == 'true'
         env:
           WINEDEBUG: '-all'
           CC_x86_64_pc_windows_gnullvm: x86_64-w64-mingw32-clang
@@ -99,15 +175,14 @@ jobs:
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: packages-${{ github.run_attempt }}
+          name: windows-packages-${{ github.run_attempt }}
           path: dist/candidate/
           compression-level: 0
           if-no-files-found: error
           retention-days: 2
 
   windows:
-    needs: build
-    if: needs.build.outputs.windows == 'true'
+    needs: [plan, cross]
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -117,12 +192,12 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.build.outputs.packages }}
+          artifact-ids: ${{ needs.cross.outputs.packages }}
           merge-multiple: true
           path: dist/candidate
       - name: Run the packaged Windows editor, sample project and export
         env:
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
         shell: python -X utf8 {0}
         run: |
           import os, subprocess, sys, zipfile
@@ -138,16 +213,20 @@ jobs:
           subprocess.run([sys.executable, "-X", "utf8", "tests/example.py", app, os.environ["RUNNER_TEMP"]], check=True)
 
   sign:
-    needs: [build, windows]
+    needs: [plan, macos, cross, windows]
     if: >-
       !cancelled() && !inputs.dry_run && github.ref == 'refs/heads/main' &&
-      github.repository == 'perrness/fjordcut' && needs.build.result == 'success' &&
-      (needs.windows.result == 'success' ||
-       (needs.build.outputs.windows == 'false' && needs.windows.result == 'skipped'))
+      github.repository == 'perrness/fjordcut' && needs.plan.result == 'success' &&
+      needs.macos.result == 'success' &&
+      ((needs.plan.outputs.windows == 'true' && needs.cross.result == 'success' && needs.windows.result == 'success') ||
+       (needs.plan.outputs.windows == 'false' && needs.cross.result == 'skipped' && needs.windows.result == 'skipped'))
     runs-on: macos-26
     timeout-minutes: 20
     environment: release
+    env:
+      PACKAGES: ${{ needs.macos.outputs.packages }}${{ needs.cross.outputs.packages && format(',{0}', needs.cross.outputs.packages) || '' }}
     outputs:
+      packages: ${{ env.PACKAGES }}
       metadata: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -156,13 +235,13 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.build.outputs.packages }}
+          artifact-ids: ${{ env.PACKAGES }}
           merge-multiple: true
           path: dist/release
       - name: Verify the Sparkle tools and reproduce the expected bundle metadata
         env:
-          VERSION: ${{ needs.build.outputs.version }}
-          BUILD: ${{ needs.build.outputs.build }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD: ${{ needs.plan.outputs.build }}
         run: |
           python3 scripts/release.py stamp "$VERSION" "$BUILD"
           sparkle="$(scripts/setup-sparkle.sh)"
@@ -170,7 +249,7 @@ jobs:
       - name: Sign and verify in-app updates
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          WINDOWS: ${{ needs.build.outputs.windows }}
+          WINDOWS: ${{ needs.plan.outputs.windows }}
         run: |
           args=()
           if [[ "$WINDOWS" == true ]]; then args+=(--windows); fi
@@ -187,7 +266,7 @@ jobs:
           retention-days: 2
 
   publish:
-    needs: [build, sign]
+    needs: [plan, sign]
     if: >-
       !cancelled() && !inputs.dry_run && github.ref == 'refs/heads/main' &&
       github.repository == 'perrness/fjordcut' && needs.sign.result == 'success'
@@ -202,12 +281,12 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.build.outputs.packages }},${{ needs.sign.outputs.metadata }}
+          artifact-ids: ${{ needs.sign.outputs.packages }},${{ needs.sign.outputs.metadata }}
           merge-multiple: true
           path: dist/release
       - name: Upload a draft, verify every GitHub asset and publish as latest
         env:
-          VERSION: ${{ needs.build.outputs.version }}
-          BUILD: ${{ needs.build.outputs.build }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD: ${{ needs.plan.outputs.build }}
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release.py publish "$VERSION" "$BUILD"

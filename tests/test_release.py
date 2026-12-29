@@ -8,8 +8,10 @@ from pathlib import Path
 import plistlib
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 from release_signing import windows_fixture
@@ -17,6 +19,7 @@ from release_signing import windows_fixture
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import release
+import release_codecs
 import sign_release
 
 
@@ -180,6 +183,69 @@ class PlanTests(unittest.TestCase):
                 side_effect=[[], self.latest, [[self.latest]], dict(status="behind")]):
             with self.assertRaisesRegex(ValueError, "latest release"):
                 release.plan("0.3.0")
+
+
+class CodecTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(chdir(self.enterContext(tempfile.TemporaryDirectory())))
+        self.enterContext(redirect_stdout(io.StringIO()))
+        Path("scripts").mkdir()
+        inputs = self.enterContext(mock.patch.dict(release_codecs.INPUTS))
+        for script in inputs:
+            path = Path("scripts", script)
+            path.write_text(f"test build for {script}")
+            inputs[script] = release.sha256(path)
+
+    def test_changed_build_inputs_or_unavailable_release_use_source_build(self):
+        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("gh", 5)) as fetch:
+            self.assertFalse(release_codecs.restore(False))
+            fetch.assert_called_once()
+            fetch.side_effect = None
+            self.assertFalse(release_codecs.restore(True))
+            fetch.reset_mock()
+            Path("scripts/build-codecs.sh").write_text("new FFmpeg flags")
+            self.assertFalse(release_codecs.restore(False))
+            Path("scripts/setup-release-tools.sh").write_text("new toolchain")
+            self.assertFalse(release_codecs.restore(True))
+            fetch.assert_not_called()
+            self.assertFalse(Path("target/distribute").exists())
+            self.assertFalse(Path("target/distribute-windows").exists())
+
+    def test_only_verified_helpers_sources_and_licenses_are_reused(self):
+        for windows in (False, True):
+            script = "build-windows-codecs.sh" if windows else "build-codecs.sh"
+            archive, sources = release.packages(release_codecs.VERSION, windows)[-2:]
+            binaries = ["ffmpeg.exe", "ffprobe.exe"] if windows else ["ffmpeg"]
+            prefix = "Fjordcut/bin/" if windows else "Fjordcut.app/Contents/MacOS/"
+            with zipfile.ZipFile(archive, "w") as package:
+                for name in binaries + ["old-editor"]:
+                    package.writestr(prefix + name, name)
+            with tarfile.open(sources, "w") as bundle:
+                root = Path(sources).stem
+                bundle.add(Path("scripts", script), f"{root}/{script}")
+                for name in ("sources/codec.tar.gz", "licenses/FFmpeg-GPL-2.txt", "THIRD_PARTY.md"):
+                    bundle.add(Path("scripts", script), f"{root}/{name}")
+            pins = {name: release.sha256(Path(name)) for name in (archive, sources)}
+            dest = Path("target/distribute-windows" if windows else "target/distribute")
+
+            def download(args, **kwargs):
+                folder = Path(args[args.index("--dir") + 1])
+                for name in pins:
+                    (folder / name).write_bytes(Path(name).read_bytes())
+
+            with self.subTest(windows=windows), mock.patch("subprocess.run", side_effect=download), \
+                    mock.patch.dict(release_codecs.DIGESTS, pins):
+                for name in pins:
+                    with mock.patch.dict(release_codecs.DIGESTS, {name: "bad"}), \
+                            self.assertRaisesRegex(ValueError, "SHA-256"):
+                        release_codecs.restore(windows)
+                    self.assertFalse(dest.exists())
+                self.assertTrue(release_codecs.restore(windows))
+                self.assertEqual({p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()},
+                                 {*binaries, "sources/codec.tar.gz", "licenses/FFmpeg-GPL-2.txt"})
+                for name in binaries:
+                    self.assertTrue(os.access(dest / name, os.X_OK))
+                    self.assertEqual((dest / name).read_text(), name)
 
 
 class PublishTests(unittest.TestCase):
