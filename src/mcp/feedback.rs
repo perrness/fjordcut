@@ -275,6 +275,9 @@ impl Events {
     pub fn cancel(&mut self, id: &Value) {
         self.waits.retain(|w| w.id != *id);
     }
+    pub fn waiting(&self) -> bool {
+        !self.waits.is_empty()
+    }
     pub fn interval(&self) -> Option<Duration> {
         if self.waits.is_empty() && self.subscriptions.is_empty() {
             return None;
@@ -373,10 +376,14 @@ impl Server {
 
     /// Run on the same thread as normal dispatch. Never interleave writes or
     /// hold a project lock while waiting. Other tools and ping remain available.
-    pub(super) fn changes(&mut self) -> Vec<Value> {
-        let mut messages = Vec::new();
+    // Do not queue validated replies. The user may revoke a share while
+    // writing the previous reply, even when both waits saw the same note.
+    pub(super) fn emit_changes(&mut self, mut emit: impl FnMut(Value) -> Result<()>) -> Result<()> {
         for mut w in std::mem::take(&mut self.events.waits) {
             let result = (|| -> Result<Option<Vec<Value>>> {
+                if let Some(desktop) = &self.desktop {
+                    desktop.verify(&w.args.project)?;
+                }
                 let expired = Instant::now() >= w.until;
                 if !expired && self.inode_of(&w.args.project)? == w.inode {
                     return Ok(None);
@@ -388,7 +395,7 @@ impl Server {
                 }
                 output(&s, &w.args).map(Some)
             })();
-            let value = match result {
+            let value = match self.checked_desktop_reply(result) {
                 Ok(None) => {
                     self.events.waits.push(w);
                     continue;
@@ -398,17 +405,19 @@ impl Server {
                     json!({"isError":true,"content":[{"type":"text","text":format!("{err:#}")}]})
                 }
             };
-            messages.push(json!({"jsonrpc":"2.0","id":w.id,"result":value}));
+            emit(json!({"jsonrpc":"2.0","id":w.id,"result":value}))?;
         }
         let mut subs = std::mem::take(&mut self.events.subscriptions);
         for (link, (path, old)) in &mut subs {
             let ino = self.inode_of(path).unwrap_or(0);
             if ino != *old {
                 *old = ino;
-                messages.push(json!({"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":link}}));
+                emit(
+                    json!({"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":link}}),
+                )?;
             }
         }
         self.events.subscriptions = subs;
-        messages
+        Ok(())
     }
 }

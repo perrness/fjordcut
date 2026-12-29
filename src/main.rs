@@ -14,6 +14,7 @@ const USAGE: &str = "Fjordcut — local video editor
 
   fjordcut [project.fjord]
   fjordcut mcp --root DIRECTORY
+  fjordcut mcp --desktop
   fjordcut example DIRECTORY
   fjordcut inspect PROJECT.fjord
   fjordcut export PROJECT.fjord OUTPUT [480|720|1080|1440|2160] [CODEC] [compact|balanced|high|youtube]
@@ -31,6 +32,9 @@ fn main() -> Result<()> {
         .filter(|s| !s.starts_with("-psn_"))
         .collect();
     match args.first().map(String::as_str) {
+        Some("mcp") if args.len() == 2 && args[1] == "--desktop" => {
+            Server::for_desktop().run(io::BufReader::new(io::stdin()), io::stdout().lock())
+        }
         Some("mcp") => {
             if args.len() != 3 || args[1] != "--root" {
                 bail!("{USAGE}");

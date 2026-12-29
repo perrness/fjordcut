@@ -128,9 +128,23 @@ Start with a preset or a palette. Subtle teal shadows and warm highlights can ti
 
 Save the settings as a project preset. ⌘C followed by ⌥⌘V also copies the camera LUT. Check the profiles before using the same grade across cameras. The project is Rec.709 SDR, including 10-bit exports.
 
-## Agent feedback
+## AI assistant and feedback
 
-Click MCP and choose a dedicated folder containing your project and media. Click Connect next to Codex or Claude Code. Open that same folder in a new local session and approve it and the server if prompted.
+Click AI assistant. For Claude Desktop, keep media in the same folder as the open .fjord file or its subfolders. Your client may share text, file names, images and audio clips with the AI service.
+
+### Claude Desktop
+
+Click Install and approve the extension in Claude Desktop. If nothing happens, choose Show Fjordcut.mcpb and open the file in Claude. Reinstall the extension if you move the Fjordcut app.
+
+Choose Share movie in Fjordcut. Close the panel and ask Claude “Can you make a 45-second rough cut of the movie I’m sharing from Fjordcut?” The extension can read and edit the shared movie using its library. Import and export in Fjordcut. Choose Stop sharing when you’re done. Closing or switching movies also stops sharing. If another app replaces or overwrites the movie file, reopen it and share it again.
+
+### ChatGPT
+
+Click Show setup and then Connect next to Codex. Select Codex in the ChatGPT desktop app and open the same project folder in a new local session. Approve Fjordcut and paste the prompt from your movie. Only use a folder you trust. Codex gets access to the whole folder.
+
+### Codex and Claude Code
+
+Click MCP settings and choose a dedicated folder containing your project and media. Click Connect next to Codex or Claude Code. Open that same folder in a new local session and approve it and the server if prompted.
 
 Configured means the settings are saved in the folder. Active session means the client started the server. Disconnect removes Fjordcut from future sessions. Close running sessions separately. The setup files contain local paths. Check them before sharing a folder.
 
@@ -150,9 +164,9 @@ Right-click a spot in the viewer and write “let this play a little longer”. 
 
 ### Listen while you watch
 
-After connecting, click Copy listening prompt in MCP or under ⇧R. Paste it once into Claude Code or Codex in the same project folder. The prompt asks your agent to pick up open requests as well as new ones. Fjordcut sends typed comments and needs no microphone access.
+After connecting, click Copy listening prompt in MCP settings or under ⇧R. Paste it once into Claude Code or Codex in the same project folder. The prompt asks your agent to pick up open requests as well as new ones. Fjordcut sends typed comments and needs no microphone access.
 
-MCP listening means your agent is waiting for a comment on this film. Right-click the picture, type “a bit more color here” and press ⌘Enter. Keep watching. Use ⇧R to see the change described in the thread or follow up with “a little less”.
+MCP listening or Sharing · listening means your agent is waiting for a comment on this film. Right-click the picture, type “a bit more color here” and press ⌘Enter. Keep watching. Use ⇧R to see the change described in the thread or follow up with “a little less”.
 
 The indicator can disappear while your agent works or waits for permission. If it stays off, check the client. Your comments are saved even if the session stops. Stop the request in your client before switching to a group review. Closing the panel leaves the session running.
 

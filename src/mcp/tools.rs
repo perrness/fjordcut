@@ -47,7 +47,7 @@ enum Track {
 }
 
 params!(Get {
-    project: PathBuf, compact: Option<bool>, offset: Option<usize>, limit: Option<usize>,
+    project: PathBuf, project_ref: Option<String>, compact: Option<bool>, offset: Option<usize>, limit: Option<usize>,
     ids: Option<Vec<Id>>, track: Option<Track>, at_ms: Option<Ms>, preset: Option<String>
 });
 params!(StartScan {project:PathBuf,revision:u64,media_ids:Option<Vec<Id>>,interval_ms:Option<Ms>,vision:Option<bool>});
@@ -186,7 +186,7 @@ pub(super) fn catalog() -> Vec<Value> {
         ),
         tool::<Get>(
             "get_project",
-            "Revision and project. limit=0 summary. Page a track (default clips) via offset/limit. Or choose at_ms for active IDs, ids for 1–12 full items, preset for one grade. Compact above 24 items unless compact=false.",
+            "Revision and project. limit=0 summary includes project_ref for checking the selected movie and folder. Page a track (default clips) via offset/limit. Or choose at_ms for active IDs, ids for 1–12 full items, preset for one grade. Compact above 24 items unless compact=false.",
             true,
         ),
         tool::<super::feedback::Get>(
@@ -745,6 +745,7 @@ impl Server {
             "get_project" => {
                 let Get {
                     project,
+                    project_ref,
                     compact,
                     offset,
                     limit,
@@ -753,6 +754,11 @@ impl Server {
                     at_ms,
                     preset,
                 } = serde_json::from_value(args)?;
+                let reference = super::project_ref(&self.root.join(&project));
+                ensure!(
+                    project_ref.is_none_or(|value| value == reference),
+                    "Wrong file or MCP folder for this project_ref. Stop and ask the user to check the folder in Fjordcut. Do not create a project."
+                );
                 let mut snap = self.read(&project)?;
                 let p = &snap.project;
                 let page = offset.is_some() || limit.is_some() || track.is_some();
@@ -857,7 +863,7 @@ impl Server {
                         return Ok(Some(vec![text(info)]));
                     }
                     let clips=p.positions().skip(start).take(n).map(|(at,c)|json!({"id":c.id,"media":c.media,"at_ms":at,"in_ms":c.in_ms,"out_ms":c.out_ms,"duration_ms":c.duration(),"speed":c.speed})).collect::<Vec<_>>();
-                    let mut info = json!({"revision":snap.revision,"name":p.name,"duration_ms":p.duration(),
+                    let mut info = json!({"revision":snap.revision,"project_ref":reference,"name":p.name,"duration_ms":p.duration(),
                         "fps_milli":p.fps_milli,"aspect":p.aspect,"clip_count":p.clips.len(),"media_count":p.media.len(),
                         "sound_count":p.sounds.len(),"overlay_count":p.overlays.len(),"presets":p.presets.keys().collect::<Vec<_>>(),
                         "compact":true,"clips":clips,"next_offset":(start+clips.len()<p.clips.len()).then_some(start+clips.len()),"can_undo":snap.can_undo,"can_redo":snap.can_redo});

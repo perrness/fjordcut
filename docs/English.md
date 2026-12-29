@@ -10,7 +10,7 @@ The app has a local ad hoc signature and no Apple Developer ID or notarization. 
 
 The following two workflows use the [source build from `main`](Development.md#local-build). The 0.1.5 and 0.1.6 downloads use the [earlier MCP setup](https://github.com/perrness/fjordcut/blob/v0.1.5/docs/MCP.md).
 
-**Live feedback.** Connect your client under **MCP** and open the same folder in a new local session. Click **Copy listening prompt** and paste it once into Claude Code or Codex. When you see **MCP listening**, right-click the viewer, type a request and press **⌘Enter**. Check replies under **⇧R**. Stop the request in the client when you finish. This uses text comments and includes open requests. [How listening works](MCP.md#listen-while-you-watch).
+**Live feedback.** Connect your client under **AI assistant → MCP settings** and open the same folder in a new local session. Click **Copy listening prompt** and paste it once into Claude Code or Codex. When you see **MCP listening**, right-click the viewer, type a request and press **⌘Enter**. Check replies under **⇧R**. Stop the request in the client when you finish. This uses text comments and includes open requests. [How listening works](MCP.md#listen-while-you-watch).
 
 **Review later.** Right-click the viewer and press **⌘Enter** to save each comment as you watch. Use **R** for a frame, clip or range. Press **⇧R**, pick a local Codex or Claude Code client and process all open comments together. You can include a small sheet of marked frames. The client starts only when you run the review. **⌘Z** undoes the entire round. **⇧⌘C** copies a reference.
 
@@ -59,7 +59,12 @@ Some sources require an initial, full-size conversion under ~/Library/Caches/Fjo
 
 ## Use an assistant
 
-Select **MCP**, choose the folder containing your project and media, then click **Connect** beside Codex or Claude Code. Open the same folder in a new local session and approve access when prompted. Choose duration, pacing and a color style in the app and use **Copy edit brief**. Edit the request before sending it to your client.
+Open **AI assistant** in a [build from main](Development.md#local-build).
+
+- **Claude Desktop** — Click **Install** and approve the Fjordcut extension in Claude. Then click **Share movie** in Fjordcut, close the panel and ask Claude to edit your movie. Sharing ends when you stop it, close the movie or switch projects. Import and export in Fjordcut.
+- **ChatGPT** — Click **Show setup** for instructions. Connect Codex to the project folder and open that same folder in a new local Codex chat in the ChatGPT desktop app. This gives Codex access to the whole folder.
+
+For Codex or Claude Code, select **MCP settings**, choose the folder containing your project and media, then click **Connect** beside Codex or Claude Code. Open the same folder in a new local session and approve access when prompted. Choose duration, pacing and a color style in the app and use **Copy edit brief**. Edit the request before sending it to your client.
 
 > Cut these four hours down to a twenty-minute YouTube travel vlog. Hook the audience with the summit, rewind to the ferry and end quietly by the water. Keep the shadows cool, the highlights warm and skin tones natural. Show me a contact sheet before export.
 

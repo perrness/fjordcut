@@ -94,13 +94,7 @@ fn descriptors() -> serde_json::Value {
                     0
                 ],
                 [],
-                [
-                    tr("Koble til via MCP…", "Connect via MCP…"),
-                    "connect",
-                    "",
-                    IDLE,
-                    0
-                ],
+                [tr("KI-assistent…", "AI Assistant…"), "connect", "", IDLE, 0],
                 [
                     tr("Eksporter film…", "Export Movie…"),
                     "export",

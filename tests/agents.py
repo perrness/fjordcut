@@ -36,6 +36,20 @@ assert "sky.mov" not in text and "batch.fjord" not in text and str(folder) not i
 assert pathlib.Path.cwd() != folder
 assert not any(key in os.environ for key in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"))
 notes = json.loads(text.splitlines()[-1])
+if mode=="batch-stop-sharing":
+    if not (folder/"invoked").exists():
+        assert len(notes)==20
+        (folder/"invoked").write_text("codex")
+        deadline=time.monotonic()+8
+        while not (folder/"stopped").exists():
+            assert time.monotonic() < deadline
+            time.sleep(.02)
+    else:
+        assert len(notes)==1
+        (folder/"second-page").touch()
+    data=dict(answers=[dict(id=n["id"],reply="OK",changes=[]) for n in notes])
+    pathlib.Path(args[args.index("--output-last-message")+1]).write_text(json.dumps(data))
+    sys.exit(0)
 if mode=="batch-page-change":
     if (folder/"invoked").exists():
         (folder/"late").touch()
@@ -183,7 +197,10 @@ def check(exe, root, case):
             assert "fjordcut" not in codex.read_text() and json.loads(claude.read_text())==other
             feedback=c.call("get_feedback",limit=30,**p)
             assert int((folder/"complete").read_text())==feedback["revision"]
-            if case in ("home","page-change"):
+            if case=="stop-sharing":
+                assert (folder/"second-page").exists()
+                assert feedback["revision"]==8 and len(feedback["notes"])==21
+            elif case in ("home","page-change"):
                 assert feedback["revision"]==6 and len(feedback["notes"])==21
             elif case=="history":
                 assert feedback["revision"]==6 and not feedback["notes"]
@@ -373,7 +390,7 @@ if __name__=="__main__":
             for stage in ("setup-", "", "camera-", "audio-", "stream-"):
                 blocked_export(Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve(),stage+action)
     for case in (sys.argv[3:] or ["codex","claude","image-codex","image-claude","image-stall","bad","cancel","stale","inplace","import","conflict-copy","conflict-reload",
-                                "image-truncated-claude","image-duplicate-claude","home","page-change","history",
+                                "image-truncated-claude","image-duplicate-claude","home","page-change","stop-sharing","history",
                                 "duplicate-codex","duplicate-key-claude","image-duplicate-key-claude","silent",
                                 "list-change-codex","list-answer-codex","list-round-codex",
                                 "list-change-claude","list-answer-claude","list-round-claude",

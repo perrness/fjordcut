@@ -131,6 +131,7 @@ struct Editor {
     can_undo: bool,
     can_redo: bool,
     saved_inode: u64,
+    saved_file_id: u64,
     saved_project: Option<Project>,
     watch_at: Instant,
     dirty: bool,
@@ -260,6 +261,16 @@ fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
+// Imported media and the desktop server use canonical paths. Resolve a
+// folder alias once, keeping the filename for Store's own symlink check.
+fn editor_store(path: &Path) -> Result<Store> {
+    let path = std::path::absolute(path)?;
+    match (path.parent(), path.file_name()) {
+        (Some(dir), Some(file)) => Store::new(&crate::files::canonical(dir)?.join(file)),
+        _ => Store::new(&path),
+    }
+}
+
 impl Editor {
     fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Result<Self> {
         let prefs = Preferences::load();
@@ -291,6 +302,7 @@ impl Editor {
             can_undo: false,
             can_redo: false,
             saved_inode: 0,
+            saved_file_id: 0,
             saved_project: None,
             watch_at: Instant::now(),
             dirty: false,
@@ -461,6 +473,7 @@ impl Editor {
         self.can_undo = snap.can_undo;
         self.can_redo = snap.can_redo;
         self.saved_inode = snap.inode;
+        self.saved_file_id = snap.file_id;
         self.dirty = false;
         if refresh {
             // A restored project can have the same revision and frame time.
@@ -553,13 +566,26 @@ impl Editor {
         if inode == self.saved_inode {
             return;
         }
-        match store.load() {
+        let mut loaded = store.load();
+        let stopped = loaded.is_err() && self.agents.sharing();
+        if stopped {
+            // A folder client may have saved between check_sharing and
+            // watch. Revoke access before loading its edit in the editor.
+            self.stop_sharing();
+            loaded = self.store.as_ref().unwrap().load();
+        }
+        match loaded {
             Ok(snapshot) => {
                 let answered = snapshot.project.feedback.iter().any(|n| {
                     n.status == crate::feedback::Status::Answered && !self.p.feedback.contains(n)
                 });
                 self.accept(snapshot, true);
-                self.notify(if answered {
+                self.notify(if stopped {
+                    tr(
+                        "Endringer lastet inn fra en annen klient. Delingen er avsluttet.",
+                        "Loaded changes from another client. Sharing stopped.",
+                    )
+                } else if answered {
                     crate::language::hint!(
                         "Nytt svar fra agenten   ·   ⇧R",
                         "New reply from your agent   ·   ⇧R",
@@ -616,7 +642,7 @@ impl Editor {
             tr("Vent til importen er ferdig", "Wait for import to finish")
         );
         self.save()?;
-        let store = Store::new(path)?;
+        let store = editor_store(path)?;
         let snap = store.load()?;
         self.use_project(store, snap);
         Ok(())
@@ -657,7 +683,7 @@ impl Editor {
     }
 
     fn create_at(&mut self, path: &Path, copy: bool) -> Result<()> {
-        let store = Store::new(path)?;
+        let store = editor_store(path)?;
         let mut p = if copy {
             self.p.clone()
         } else {
@@ -1332,6 +1358,7 @@ impl Editor {
         {
             self.perform(|s| s.open(&path));
         }
+        self.check_sharing();
         self.watch();
         self.handle_workers();
         self.updates.poll(ctx);

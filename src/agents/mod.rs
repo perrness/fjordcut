@@ -1,6 +1,8 @@
 //! Editor-initiated agent actions. Opening a project never starts a client.
 mod client;
 mod connect;
+pub(crate) mod extension;
+pub(crate) mod share;
 #[cfg(windows)]
 mod windows;
 pub(crate) use client::Run;

@@ -1,9 +1,10 @@
 //! Project-scoped MCP setup and the explicit "run open comments" action.
 use super::{Dialog, Editor, platform, style::*};
 use crate::{
-    agents::{Agent, Link, Run},
+    agents::{Agent, Link, Run, extension, share::Share},
     feedback,
     language::{tr, translated},
+    store::FileStamp,
 };
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::*;
@@ -16,6 +17,11 @@ use std::{
 #[derive(Default)]
 pub(super) struct Panel {
     chosen: bool,
+    share: Option<Share>,
+    checked_share: Option<(Instant, FileStamp)>,
+    pub(super) chatgpt: bool,
+    pub(super) advanced: bool,
+    bundle: Option<PathBuf>,
     refreshed: Option<Instant>,
     clients: Vec<Result<Link>>,
     pub run: Option<Run>,
@@ -30,6 +36,10 @@ pub(super) struct Round {
 }
 
 impl Panel {
+    pub(super) fn sharing(&self) -> bool {
+        self.share.is_some()
+    }
+
     pub fn clear_outcome(&mut self) {
         self.outcome = None;
         self.round = None;
@@ -41,6 +51,10 @@ fn caption(ui: &mut Ui, label: &str) {
 }
 
 impl Editor {
+    pub(super) fn has_agent_folder(&self) -> bool {
+        self.store.is_some() || self.agents.chosen
+    }
+
     pub(super) fn mcp_project(&self) -> Option<&Path> {
         let project = self.store.as_ref()?.path.strip_prefix(&self.root).ok()?;
         self.p
@@ -119,6 +133,245 @@ impl Editor {
         Ok(())
     }
 
+    fn install_claude(&mut self) -> Result<()> {
+        let file = extension::create()?;
+        self.agents.bundle = Some(file.clone());
+        #[cfg(feature = "ui-test")]
+        if std::env::var_os("FJORDCUT_SMOKE_DIR").is_some() {
+            return Ok(());
+        }
+        if extension::open(&file) {
+            return Ok(());
+        }
+        platform::reveal(&file);
+        self.notify(tr(
+            "Åpne Fjordcut.mcpb i Claude Desktop for å installere utvidelsen.",
+            "Open Fjordcut.mcpb in Claude Desktop to install the extension.",
+        ));
+        Ok(())
+    }
+
+    pub(super) fn stop_sharing(&mut self) {
+        self.agents.share = None;
+        self.agents.checked_share = None;
+        if let Some(store) = &mut self.store {
+            store.shared = None;
+        }
+    }
+
+    pub(super) fn check_sharing(&mut self) {
+        if !self.agents.sharing()
+            || self
+                .agents
+                .checked_share
+                .is_some_and(|(at, _)| at.elapsed() < Duration::from_millis(600))
+        {
+            return;
+        }
+        if let Some(store) = &self.store
+            && let Some(stamp) = store.stamp()
+            && (self
+                .agents
+                .checked_share
+                .is_some_and(|(_, previous)| stamp == previous)
+                || store.verify_shared().is_ok())
+        {
+            self.agents.checked_share = Some((Instant::now(), stamp));
+            return;
+        }
+        self.stop_sharing();
+        self.notify(tr(
+            "Filmfilen er endret utenfra. Delingen er avsluttet.",
+            "The movie file changed externally. Sharing stopped.",
+        ));
+    }
+
+    pub(super) fn toggle_share(&mut self) -> Result<()> {
+        if self.agents.sharing() {
+            self.stop_sharing();
+            self.notify(tr("Deling avsluttet", "Sharing stopped"));
+            return Ok(());
+        }
+        self.save()?;
+        let store = self
+            .store
+            .as_mut()
+            .context(tr("Åpne en film først.", "Open a movie first."))?;
+        ensure!(
+            store.load()?.file_id == self.saved_file_id,
+            tr(
+                "Filmen er endret. Åpne den på nytt før du deler.",
+                "The movie changed. Reopen it before sharing."
+            )
+        );
+        let share = Share::start(&store.path, self.saved_file_id)?;
+        store.shared = Some(share.grant.clone());
+        self.agents.share = Some(share);
+        Ok(())
+    }
+
+    fn desktop_settings(&mut self, ui: &mut Ui) {
+        let sharing = self.agents.sharing();
+        let row = ui.allocate_space(vec2(ui.available_width(), 48.)).1;
+        ui.painter()
+            .rect_filled(row, 8, if sharing { ACTIVE } else { RAISED });
+        text(
+            ui,
+            row.left_center() + vec2(14., 0.),
+            Align2::LEFT_CENTER,
+            "Claude Desktop",
+            bold(15.),
+            MAIN,
+        );
+        let project = self.store.is_some();
+        let outside = self.store.as_ref().is_some_and(|store| {
+            let parent = store.path.parent().unwrap();
+            self.p.media.iter().any(|m| !m.path.starts_with(parent))
+        });
+        let install = inside(
+            row,
+            row.width() - if project { 265. } else { 139. },
+            7.,
+            122.,
+            34.,
+        );
+        if action(
+            ui,
+            install,
+            i::DOWNLOAD_SIMPLE,
+            tr("Installer", "Install"),
+            Btn::Quiet,
+        )
+        .clicked()
+        {
+            self.perform(Self::install_claude);
+        }
+        let share = inside(row, row.width() - 139., 7., 132., 34.);
+        if project
+            && action(
+                ui,
+                share,
+                if sharing {
+                    i::STOP_CIRCLE
+                } else {
+                    i::SHARE_NETWORK
+                },
+                if sharing {
+                    tr("Stopp deling", "Stop sharing")
+                } else {
+                    tr("Del film", "Share movie")
+                },
+                if sharing {
+                    Btn::Soft
+                } else if outside || self.importing {
+                    Btn::Disabled
+                } else {
+                    Btn::Primary
+                },
+            )
+            .clicked()
+        {
+            self.perform(Self::toggle_share);
+        }
+        if !self.agents.sharing()
+            && let Some(file) = &self.agents.bundle
+        {
+            ui.horizontal_wrapped(|ui| {
+                caption(
+                    ui,
+                    tr(
+                        "Fullfør installasjonen i Claude Desktop.",
+                        "Finish installing in Claude Desktop.",
+                    ),
+                );
+                if ui
+                    .link(tr("Vis Fjordcut.mcpb", "Show Fjordcut.mcpb"))
+                    .clicked()
+                {
+                    platform::reveal(file);
+                }
+            });
+        }
+        caption(
+            ui,
+            if self.agents.sharing() {
+                tr(
+                    "Lukk panelet og spør Claude om filmen. Delingen stopper når du lukker eller bytter film.",
+                    "Close this panel and ask Claude about your movie. Closing or switching movies stops sharing.",
+                )
+            } else if outside {
+                tr(
+                    "Legg opptakene i mappen med filmfilen eller i en undermappe og koble dem til igjen før du deler.",
+                    "Move your media into the movie file’s folder or a subfolder and relink it before sharing.",
+                )
+            } else if project {
+                tr(
+                    "Installer utvidelsen én gang. Velg «Del film» for å la Claude lese og redigere filmen med opptakene i biblioteket.",
+                    "Install the extension once. Choose Share movie to let Claude read and edit this movie using its library.",
+                )
+            } else {
+                tr(
+                    "Installer utvidelsen én gang. Åpne deretter en film og velg Del film.",
+                    "Install the extension once. Then open a movie and choose Share movie.",
+                )
+            },
+        );
+
+        let row = ui.allocate_space(vec2(ui.available_width(), 48.)).1;
+        ui.painter().rect_filled(row, 8, RAISED);
+        text(
+            ui,
+            row.left_center() + vec2(14., 0.),
+            Align2::LEFT_CENTER,
+            "ChatGPT",
+            bold(15.),
+            MAIN,
+        );
+        let guide = inside(row, row.width() - 139., 7., 132., 34.);
+        if action(
+            ui,
+            guide,
+            if self.agents.chatgpt {
+                i::CARET_UP
+            } else {
+                i::CARET_DOWN
+            },
+            if self.agents.chatgpt {
+                tr("Skjul oppsett", "Hide setup")
+            } else {
+                tr("Vis oppsett", "Show setup")
+            },
+            Btn::Quiet,
+        )
+        .clicked()
+        {
+            self.agents.chatgpt = !self.agents.chatgpt;
+        }
+        #[cfg(feature = "ui-test")]
+        ui.ctx().data_mut(|d| {
+            for (key, rect) in [
+                ("install-claude", install),
+                ("share-movie", share),
+                ("chatgpt-setup", guide),
+            ] {
+                d.insert_temp(Id::new(key), rect);
+            }
+        });
+        if self.agents.chatgpt {
+            ui.label(tr(
+                "Bruk Codex via MCP i ChatGPT-appen.",
+                "Use Codex via MCP in the ChatGPT desktop app.",
+            ));
+            caption(
+                ui,
+                tr(
+                    "1. Velg prosjektmappen. Trykk Koble til ved Codex hvis den ikke er klar.\n2. Velg Codex i ChatGPT. Åpne samme mappe i en ny lokal økt. Godkjenn bare mapper du stoler på.\n3. Godkjenn Fjordcut og lim inn instruksen fra filmen.",
+                    "1. Choose the project folder. Click Connect next to Codex if needed.\n2. Select Codex in ChatGPT. Open the same folder in a new local session. Only trust folders you know.\n3. Approve Fjordcut and paste the prompt from your movie.",
+                ),
+            );
+        }
+    }
+
     pub(super) fn connect_modal(&mut self, ui: &mut Ui, ctx: &Context) {
         let height = (ctx.content_rect().height() - 148.).max(300.);
         ScrollArea::vertical()
@@ -128,7 +381,35 @@ impl Editor {
     }
     fn connections(&mut self, ui: &mut Ui, ctx: &Context) {
         ui.set_width(ui.available_width() - 9.);
-        let selected = self.store.is_some() || self.agents.chosen;
+        self.desktop_settings(ui);
+        caption(
+            ui,
+            tr(
+                "KI-tjenesten kan få tekst, filnavn, bilder og lydutdrag.",
+                "Your AI service may receive text, file names, images and audio clips.",
+            ),
+        );
+        if !self.agents.chatgpt {
+            if super::chrome::btn(
+                ui,
+                if self.agents.advanced {
+                    i::CARET_UP
+                } else {
+                    i::CARET_DOWN
+                },
+                tr(
+                    "MCP-innstillinger · Codex og Claude Code",
+                    "MCP settings · Codex and Claude Code",
+                ),
+                Btn::Quiet,
+            ) {
+                self.agents.advanced = !self.agents.advanced;
+            }
+            if !self.agents.advanced {
+                return;
+            }
+        }
+        let selected = self.has_agent_folder();
         ui.label(tr("Velg en mappe med prosjektet og alle mediefilene. Agentens MCP-verktøy får tilgang til hele mappen.",
                 "Choose a folder containing the project and its media. The agent’s MCP tools can access the entire folder."));
         ui.add_space(3.);
@@ -353,14 +634,6 @@ impl Editor {
                 ),
             );
         }
-        ui.add_space(4.);
-        caption(
-            ui,
-            tr(
-                "MCP kjører lokalt. Klienten din kan sende tekst, filnavn, stillbilder og korte lydutdrag til en KI-tjeneste.",
-                "MCP runs locally. Your client may send text, file names, frames and short audio clips to an AI service.",
-            ),
-        );
     }
 
     pub(super) fn open_requests(&self) -> usize {
@@ -390,11 +663,15 @@ impl Editor {
             )
         );
         self.agents.clear_outcome();
+        // This independent review rechecks the film before each page.
+        // Closing a Desktop share must not revoke the editor's own reader.
+        let store = self
+            .store
+            .as_ref()
+            .context(tr("Åpne et prosjekt først", "Open a project first"))?;
         self.agents.run = Some(Run::start(
             agent,
-            self.store
-                .clone()
-                .context(tr("Åpne et prosjekt først", "Open a project first"))?,
+            crate::store::Store::new(&store.path)?,
             self.p.clone(),
             self.revision,
             self.saved_inode,

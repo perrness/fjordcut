@@ -56,8 +56,8 @@ impl Brief {
             ""
         };
         let mut message = translated!(
-            "Bruk Fjordcut MCP på {project}. Lag en redigerbar reisevlogg til YouTube på {duration} (target_ms={goal}, shot_ms={shot}, {grade}). {palette} Velg en sterk åpning, varier tempoet og avslutt rolig. Start med get_project(limit=0), scan_footage og scan_status(overview=true, wait_ms=20000). Se nærmere på utvalgte motiver. Gi kapitlene navn med sections[].label i assemble_vlog(dry_run=true, storyboard=8). Lagre en versjon med project_versions(action=save) før du erstatter et eksisterende videospor. Bruk draft_id i originalprosjektet. Bruk bare kamera-LUT som passer kilden. Sjekk klippene med preview_timeline(review_from=0), følg next_offset og vis et bildeark før eksport. Avslutt etter grovklippen. Jeg gir tilbakemeldinger separat. Vent på godkjenning før eksport.",
-            "Use Fjordcut MCP on {project}. Cut a {duration} editable travel vlog for YouTube (target_ms={goal}, shot_ms={shot}, {grade}). {palette} Open with a strong hook, vary the pace and close on a quiet moment. Start with get_project(limit=0), scan_footage and scan_status(overview=true, wait_ms=20000). Inspect selected subjects. Name chapters with sections[].label in assemble_vlog(dry_run=true, storyboard=8). Use project_versions(action=save) before replacing existing video. Apply the draft_id on the original project. Only use a camera LUT matching the source. Check shots with preview_timeline(review_from=0), follow next_offset and show a contact sheet. Stop after the rough cut. I will give feedback separately. Wait for approval before export."
+            "Bruk Fjordcut MCP på {project}. Lag en redigerbar reisevlogg til YouTube på {duration} (target_ms={goal}, shot_ms={shot}, {grade}). {palette} Velg en sterk åpning, varier tempoet og avslutt rolig. Start med get_project(limit=0), scan_footage og scan_status(overview=true, wait_ms=20000). Se nærmere på utvalgte motiver. Gi kapitlene navn med sections[].label i assemble_vlog(dry_run=true, storyboard=8). Lagre en versjon med project_versions(action=save) før du erstatter et eksisterende videospor. Hvis verktøyet mangler, spør meg først. Bruk draft_id i originalprosjektet. Bruk bare kamera-LUT som passer kilden. Sjekk klippene med preview_timeline(review_from=0), følg next_offset og vis et bildeark før eksport. Avslutt etter grovklippen. Jeg gir tilbakemeldinger separat. Vent på godkjenning før eksport.",
+            "Use Fjordcut MCP on {project}. Cut a {duration} editable travel vlog for YouTube (target_ms={goal}, shot_ms={shot}, {grade}). {palette} Open with a strong hook, vary the pace and close on a quiet moment. Start with get_project(limit=0), scan_footage and scan_status(overview=true, wait_ms=20000). Inspect selected subjects. Name chapters with sections[].label in assemble_vlog(dry_run=true, storyboard=8). Use project_versions(action=save) before replacing existing video. If that tool is unavailable, ask me first. Apply the draft_id on the original project. Only use a camera LUT matching the source. Check shots with preview_timeline(review_from=0), follow next_offset and show a contact sheet. Stop after the rough cut. I will give feedback separately. Wait for approval before export."
         );
         let mut songs = p
             .sounds
@@ -102,7 +102,24 @@ fn listen_prompt(project: &Path) -> Result<String> {
     ))
 }
 
+// Folder sessions use a relative path, even for a nested movie. The desktop
+// server scopes all requests to the shared file and returns its own filename.
+fn for_client(prompt: String, shared: Option<&Path>) -> String {
+    let Some(path) = shared else {
+        return prompt;
+    };
+    let reference = crate::mcp::project_ref(path);
+    translated!(
+        "Hvis get_shared_project finnes, kall det først. Stopp hvis project_ref ikke er \"{reference}\" eller delingen endres. I denne modusen bruker du filnavnet fra svaret som project i stedet for stien nedenfor. Ta med share_id i alle videre kall. {prompt}",
+        "If get_shared_project is available, call it first. Stop if project_ref differs from \"{reference}\" or sharing changes. In this mode use the returned filename for project in place of the path below and include share_id in every subsequent call. {prompt}"
+    )
+}
+
 impl Editor {
+    fn shared_movie(&self) -> Option<&Path> {
+        Some(self.store.as_ref()?.shared.as_ref()?.project.as_path())
+    }
+
     fn copy_listen_prompt(&mut self) -> Result<()> {
         self.save()?;
         let project = self.mcp_project().ok_or_else(|| {
@@ -111,11 +128,19 @@ impl Editor {
                 "Choose an MCP folder containing the project and its media first."
             ))
         })?;
-        self.ctx.copy_text(listen_prompt(project)?);
-        self.notify(tr(
-            "Lytteprompt kopiert. Lim den inn i Claude Code eller Codex.",
-            "Listening prompt copied. Paste it into Claude Code or Codex.",
-        ));
+        self.ctx
+            .copy_text(for_client(listen_prompt(project)?, self.shared_movie()));
+        self.notify(if self.agents.sharing() {
+            tr(
+                "Lytteprompt kopiert. Lim den inn i Claude Desktop eller en tilkoblet MCP-økt.",
+                "Listening prompt copied. Paste it into Claude Desktop or a connected MCP session.",
+            )
+        } else {
+            tr(
+                "Lytteprompt kopiert. Lim den inn i Claude Code eller Codex.",
+                "Listening prompt copied. Paste it into Claude Code or Codex.",
+            )
+        });
         Ok(())
     }
 
@@ -158,7 +183,7 @@ impl Editor {
                 " The library has no videos yet. Establish which footage to import first.",
             ));
         }
-        Ok(message)
+        Ok(for_client(message, self.shared_movie()))
     }
 
     pub(super) fn edit_brief(&mut self, ui: &mut Ui, ctx: &Context, project: &Path) {
@@ -320,6 +345,24 @@ mod tests {
         assert!(!message.contains("get_feedback"));
         brief.target = 2000;
         assert!(!brief.prompt(path, &p).contains("analyze_music"));
+        Ok(())
+    }
+
+    #[test]
+    fn shared_prompts_check_the_movie_without_copying_its_absolute_path() -> Result<()> {
+        let movie = Path::new("Trip/Film.fjord");
+        let full = Path::new("private-folder").join(movie);
+        for prompt in [
+            listen_prompt(movie)?,
+            Brief::default().prompt(movie, &Project::new("Film")),
+        ] {
+            assert_eq!(for_client(prompt.clone(), None), prompt);
+            let shared = for_client(prompt.clone(), Some(&full));
+            assert!(shared.ends_with(&prompt));
+            assert!(shared.contains("get_shared_project") && shared.contains("share_id"));
+            assert!(shared.contains(&crate::mcp::project_ref(&full)));
+            assert!(!shared.contains("private-folder"));
+        }
         Ok(())
     }
 

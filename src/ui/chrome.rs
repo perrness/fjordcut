@@ -182,8 +182,8 @@ impl Editor {
         if action(
             ui,
             at(x + 145., bottom - 16., 136., 34.),
-            i::PLUGS,
-            tr("Koble til KI", "Connect AI"),
+            i::SPARKLE,
+            tr("KI-assistent", "AI assistant"),
             Btn::Quiet,
         )
         .clicked()
@@ -368,6 +368,7 @@ impl Editor {
                 s.save()?;
                 s.pause();
                 s.remember_position(true);
+                s.stop_sharing();
                 s.store = None;
                 s.saved_project = None;
                 s.player.load(None, 0, false);
@@ -421,7 +422,7 @@ impl Editor {
         let export_end = r.right() - 15.;
         let end = export_end - self.update_badge(ui, export_end - 142., 12.);
         let show_saved = r.width() > 1220.;
-        let title_right = end - if show_saved { 428. } else { 348. };
+        let title_right = end - if show_saved { 464. } else { 384. };
         let width = (r.width() - 795.).clamp(180., 365.).min(title_right - 379.);
         let cx = r.center().x.min(title_right - width / 2.);
         let title = Rect::from_center_size(pos2(cx, 28.), vec2(width, 38.));
@@ -461,7 +462,7 @@ impl Editor {
             let col = if self.dirty { SOFT } else { ACCENT };
             icon(
                 ui,
-                pos2(end - 412., 28.),
+                pos2(end - 448., 28.),
                 if self.dirty {
                     i::CLOCK
                 } else {
@@ -472,7 +473,7 @@ impl Editor {
             );
             text(
                 ui,
-                pos2(end - 398., 28.),
+                pos2(end - 434., 28.),
                 Align2::LEFT_CENTER,
                 if self.dirty {
                     tr("Lagrer", "Saving")
@@ -485,7 +486,7 @@ impl Editor {
         }
         if action(
             ui,
-            at(end - 340., 12., 64., 33.),
+            at(end - 376., 12., 64., 33.),
             i::GLOBE,
             tr("EN", "NO"),
             Btn::Quiet,
@@ -497,7 +498,7 @@ impl Editor {
         }
         if tool(
             ui,
-            at(end - 272., 12., 32., 33.),
+            at(end - 308., 12., 32., 33.),
             i::KEYBOARD,
             crate::language::hint!(
                 "Hurtigtaster  ⌘/  ·  Håndbok  F1",
@@ -509,19 +510,38 @@ impl Editor {
             self.open_guide(true);
         }
         let listening = self.listening();
+        let sharing = self.agents.sharing();
         if action_with_id(
             ui,
             "connect_mcp",
-            at(end - 232., 12., 90., 33.),
-            if listening { "" } else { i::PLUGS },
-            if listening {
+            at(end - 268., 12., 126., 33.),
+            if listening { "" } else { i::SPARKLE },
+            if sharing && listening {
+                tr("Deler og lytter", "Sharing · listening")
+            } else if sharing {
+                tr("Deler film", "Sharing movie")
+            } else if listening {
                 tr("MCP lytter", "MCP listening")
             } else {
-                "MCP"
+                tr("KI-assistent", "AI assistant")
             },
-            if listening { Btn::Active } else { Btn::Soft },
+            if sharing || listening {
+                Btn::Active
+            } else {
+                Btn::Soft
+            },
         )
-        .on_hover_text(if listening {
+        .on_hover_text(if sharing && listening {
+            tr(
+                "En agent venter på kommentarer. Høyreklikk i bildet for å skrive. Åpne KI-assistent for å stoppe delingen.",
+                "An agent is waiting for comments. Right-click the viewer to leave one. Open AI assistant to stop sharing.",
+            )
+        } else if sharing {
+            tr(
+                "Åpne KI-assistent for å stoppe delingen.",
+                "Open AI assistant to stop sharing.",
+            )
+        } else if listening {
             tr(
                 "En agent venter. Høyreklikk i bildet og skriv en kommentar.",
                 "An agent is waiting. Right-click the viewer to leave a comment.",
@@ -1053,7 +1073,7 @@ impl Editor {
             Dialog::Feedback => tr("Tilbakemelding", "Feedback"),
             Dialog::Links => tr("Finn originalfiler", "Locate originals"),
             Dialog::Project => tr("Prosjektinnstillinger", "Project settings"),
-            Dialog::Connect => tr("Koble til en agent", "Connect an agent"),
+            Dialog::Connect => tr("KI-assistent", "AI assistant"),
             Dialog::Conflict => tr("Endringer som ikke er lagret", "Unsaved changes"),
             Dialog::Close => tr("Jobb pågår", "Work in progress"),
         };

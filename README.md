@@ -83,9 +83,16 @@ For D-Log or D-Log M, choose **Color → Camera LUT → +** and import a 3D `.cu
 
 The project uses Rec.709 SDR. HEVC Main 10 offers 10-bit output. HDR mastering and automatic detection of log profiles are outside this version. Supported LUTs have 2 to 65 points per axis and a normalized 0–1 domain.
 
-## Edit with Codex or Claude Code
+## Edit with an AI assistant
 
-Open **MCP**, choose a folder that contains your project and media and click **Connect** beside **Codex** or **Claude Code**. Open that folder in a new local session in your client. Approve the folder and Fjordcut if prompted. The client starts the [MCP server](docs/MCP.md#mcp-reference) automatically. No Terminal commands are needed.
+In a [build from main](docs/Development.md#local-build), open **AI assistant** in the editor or on the welcome screen.
+
+- **Claude Desktop** — Click **Install** and approve the Fjordcut extension in Claude. Then click **Share movie** in Fjordcut, close the panel and ask Claude to edit your movie. Sharing ends when you stop it, close the movie or switch projects. Import and export in Fjordcut.
+- **ChatGPT** — Click **Show setup** for instructions. Connect Codex to the project folder and open that same folder in a new local Codex chat in the ChatGPT desktop app. This gives Codex access to the whole folder.
+
+### Use Codex or Claude Code with a project folder
+
+Open **MCP settings**, choose a folder that contains your project and media and click **Connect** beside **Codex** or **Claude Code**. Open that folder in a new local session in your client. Approve the folder and Fjordcut if prompted. The client starts the [MCP server](docs/MCP.md#mcp-reference) automatically. No Terminal commands are needed.
 
 **Configured** means the folder contains the setup file. **Active session** means a client has started the server. **Disconnect** removes the entry for future sessions. Close any running sessions in your client as well. Settings are local to the folder and include absolute paths, so check them before sharing it.
 
@@ -97,7 +104,7 @@ Fjordcut scans samples locally. An agent can inspect selected moments, plan chap
 
 ### Give live feedback to Claude Code or Codex
 
-1. With the film open, click **MCP → Copy listening prompt**. You can also find it under **⇧R**. Paste it once into your connected session. The prompt identifies your project and asks the agent to handle both existing and new requests.
+1. With the film open, click **AI assistant → MCP settings → Copy listening prompt**. You can also find it under **⇧R**. Paste it once into your connected session. The prompt identifies your project and asks the agent to handle both existing and new requests.
 2. Look for **MCP listening** in the toolbar. Right-click the viewer, type “hold this shot a little longer” and press **⌘Enter**. Keep watching. The agent can edit the shot and reply in the same thread. Use **⇧R** to read the reply or follow up.
 3. Stop the request in your client when you finish. Listening uses saved text comments. It never turns on your microphone.
 

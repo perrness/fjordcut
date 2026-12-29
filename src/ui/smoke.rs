@@ -53,6 +53,99 @@ impl Editor {
             eprintln!("mode {} step {}", self.test.mode, self.test.input);
             std::process::exit(1);
         }
+        if self.test.mode == "extension" {
+            match self.test.input {
+                0 => {
+                    self.show_dialog(Dialog::Connect);
+                    self.test.input = 1;
+                }
+                4 => {
+                    assert!(self.agents.chatgpt && !self.agents.sharing());
+                    assert!(!state_folder().join("extensions").exists());
+                    self.test.input = 5;
+                }
+                8 => {
+                    assert!(!self.agents.chatgpt);
+                    self.test.input = 9;
+                }
+                12 => {
+                    assert!(state_folder().join("extensions/Fjordcut.mcpb").is_file());
+                    assert!(!self.agents.sharing());
+                    self.test.input = 13;
+                }
+                16 => {
+                    assert!(self.agents.sharing(), "{:?}", self.message);
+                    self.dialog = None;
+                    fs::write(folder.join("sharing"), "").unwrap();
+                    self.test.input = 17;
+                }
+                17 if self.p.name == "From Claude" && !folder.join("history").exists() => {
+                    self.history(false).unwrap();
+                    assert!(self.p.clips.is_empty());
+                    self.history(true).unwrap();
+                    assert_eq!(self.p.clips.len(), 1);
+                    assert!(self.agents.sharing());
+                    fs::write(folder.join("history"), "").unwrap();
+                }
+                17 if folder.join("stop").exists() => {
+                    self.show_dialog(Dialog::Connect);
+                    self.test.input = 18;
+                }
+                21 => {
+                    assert!(!self.agents.sharing());
+                    fs::write(folder.join("stopped"), "").unwrap();
+                    self.test.input = 22;
+                }
+                22 if folder.join("reshare").exists() => self.test.input = 23,
+                26 => {
+                    assert!(self.agents.sharing());
+                    self.check_sharing();
+                    fs::write(folder.join("reshared"), "").unwrap();
+                    self.test.input = 27;
+                }
+                27 if folder.join("external").exists() => {
+                    // A folder client saved after the share check but just
+                    // before watch was due. Do not lose its new revision.
+                    self.dialog = None;
+                    self.watch_at = Instant::now() - Duration::from_secs(1);
+                    self.watch();
+                    self.test.bench.phase = Instant::now();
+                    self.test.input = 28;
+                }
+                28 if self.revision == 6 || self.test.bench.phase.elapsed().as_secs() >= 3 => {
+                    assert!(!self.agents.sharing());
+                    assert_eq!(self.p.name, "Folder edit");
+                    self.history(false).unwrap();
+                    assert_eq!(self.p.name, "From Claude");
+                    fs::write(folder.join("undone"), "").unwrap();
+                    self.test.input = 29;
+                }
+                29 if folder.join("share-before-home").exists() => {
+                    self.choose_agent_folder(folder.parent().unwrap()).unwrap();
+                    self.show_dialog(Dialog::Connect);
+                    self.test.input = 30;
+                }
+                33 => {
+                    assert!(self.agents.sharing());
+                    self.dialog = None;
+                    fs::write(folder.join("shared-before-home"), "").unwrap();
+                    self.test.input = 34;
+                }
+                34 if folder.join("home").exists() => self.test.input = 35,
+                38 => {
+                    assert!(self.store.is_none() && !self.agents.sharing());
+                    assert!(self.has_agent_folder(), "Home lost the chosen MCP folder");
+                    assert_eq!(self.root, folder.parent().unwrap());
+                    fs::write(folder.join("returned"), "").unwrap();
+                    self.test.input = 39;
+                }
+                39 if folder.join("done").exists() => {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.test.mode == "listen" {
             self.listen_test(ctx, &folder);
             return;
@@ -266,6 +359,7 @@ impl Editor {
                     folder.join("batch.fjord")
                 );
                 self.seek(400, true);
+                self.agents.advanced = true;
                 self.show_dialog(Dialog::Connect);
                 self.test.bench.phase = Instant::now();
                 self.test.input = 1;
@@ -763,6 +857,30 @@ impl Editor {
                 });
             }
         };
+        if self.test.mode == "extension" {
+            let key = match step {
+                1..=3 | 5..=7 => "chatgpt-setup",
+                9..=11 => "install-claude",
+                13..=15 | 18..=20 | 23..=25 | 30..=32 => "share-movie",
+                35..=37 => {
+                    pointer(135., 28., (step > 35).then_some(step == 36));
+                    self.test.input += 1;
+                    return;
+                }
+                _ => return,
+            };
+            let Some(r) = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(key))) else {
+                return;
+            };
+            let pos = r.center();
+            pointer(pos.x, pos.y, None);
+            if matches!(step, 3 | 7 | 11 | 15 | 20 | 25 | 32) {
+                pointer(pos.x, pos.y, Some(true));
+                pointer(pos.x, pos.y, Some(false));
+            }
+            self.test.input += 1;
+            return;
+        }
         if self.test.mode == "subtitles" {
             if matches!(step, 2 | 3 | 5 | 6) {
                 let panel = ctx.memory(|m| m.area_rect(egui::Id::new("modal"))).unwrap();
@@ -959,9 +1077,9 @@ impl Editor {
             23 | 24 => pointer(w - right * 0.5, 255., Some(step == 23)),
             25 => {
                 assert_eq!(self.p.clips[0].grade, crate::color::Look::Travel.grade());
-                pointer(w - 323., 28., None);
+                pointer(w - 359., 28., None);
             }
-            26 | 27 => pointer(w - 323., 28., Some(step == 26)),
+            26 | 27 => pointer(w - 359., 28., Some(step == 26)),
             28 => {
                 assert!(self.prefs.english, "language");
                 pointer(40., 221., None);
@@ -1897,6 +2015,7 @@ impl Editor {
                     self.root, folder,
                     "Keep the folder connected on the welcome screen"
                 );
+                self.agents.advanced = true;
                 self.show_dialog(Dialog::Connect);
                 self.test.bench.phase = Instant::now();
             }
@@ -2162,13 +2281,20 @@ impl Editor {
                     assert_eq!(self.revision, 9);
                 }
                 assert!(!marker.exists());
-                if matches!(self.test.mode.as_str(), "batch-home" | "batch-page-change") {
+                if matches!(
+                    self.test.mode.as_str(),
+                    "batch-home" | "batch-page-change" | "batch-stop-sharing"
+                ) {
                     let t = self.p.feedback[0].target.clone();
                     for _ in 2..21 {
                         self.p.comment(t.clone(), "Next page").unwrap();
                     }
                     self.dirty = true;
                     self.save().unwrap();
+                }
+                if self.test.mode == "batch-stop-sharing" {
+                    self.toggle_share().unwrap();
+                    assert!(self.agents.sharing());
                 }
                 self.test.before = Some(self.p.clone());
                 key(input, Key::R, Modifiers::SHIFT);
@@ -2233,6 +2359,9 @@ impl Editor {
                                 _ => (),
                             }
                             self.test.revision += 1;
+                        } else if self.test.mode == "batch-stop-sharing" && self.agents.sharing() {
+                            self.stop_sharing();
+                            fs::write(folder.join("stopped"), "").unwrap();
                         } else if self.test.mode == "batch-cancel" {
                             self.cancel_review();
                         } else if self.test.mode == "batch-stale" {
@@ -2256,6 +2385,11 @@ impl Editor {
                     assert!(self.store.is_some());
                     assert_eq!(self.open_requests(), 21);
                     assert_eq!(self.p, self.test.before.clone().unwrap());
+                } else if self.test.mode == "batch-stop-sharing" {
+                    assert!(!self.agents.sharing());
+                    assert_eq!(self.open_requests(), 0, "Complete both review pages");
+                    assert_eq!(self.revision, 7);
+                    key(input, Key::Z, Modifiers::COMMAND);
                 } else if self.test.mode == "batch-page-change" {
                     assert!(
                         !folder.join("late").exists(),
@@ -2310,6 +2444,11 @@ impl Editor {
                     }
                 }
             }
+            20 if self.test.mode == "batch-stop-sharing" => {
+                assert_eq!(self.revision, 8);
+                assert_eq!(self.open_requests(), 21);
+                assert_eq!(self.p, self.test.before.clone().unwrap());
+            }
             20 if self.test.mode == "batch-history" => {
                 assert!(self.dialog.is_none());
                 let path = folder.join("batch.fjord");
@@ -2345,6 +2484,7 @@ impl Editor {
                     assert!(self.dialog == Some(Dialog::Feedback) && self.review.list);
                 }
                 self.test.button = None;
+                self.agents.advanced = true;
                 self.show_dialog(Dialog::Connect);
                 self.test.bench.phase = Instant::now();
             }

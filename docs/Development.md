@@ -93,6 +93,12 @@ For optional codec comparisons, tests/quality.py takes a Fjordcut executable, th
 
 The desktop test sends pointer and keyboard events to the app's egui loop. It exercises handbook search, keyboard focus, playback in both directions, range looping, A/B music trials, AppKit menu actions, copying and pasting clips and text, resuming a saved edit, named versions, notes, relinking files and placing and grading an inset. The performance check measures the playback clock, frames completed by Core Image, exact seek callbacks, paused exposure changes and the time from a split or trim to a new frame. Each split and trim series includes three edits alternating with three reversals. These timings exercise the preview path and exclude disk saves. The desktop tests also remove a clip through MCP during a drag, verify conflict handling and check keyboard zoom at minimum window size. The timings exclude physical display latency. Performance depends on codec, storage, thermal load, effects and hardware.
 
+### Claude Desktop extension
+
+The editor generates a local `Fjordcut.mcpb` under the app state folder in `extensions` when the user clicks Install. Claude Desktop supplies Node to run the small launcher. It starts this installation of Fjordcut with `mcp --desktop` over stdio. Do not publish or redistribute this machine-specific bundle. Its 512 px icon comes from `assets/Fjordcut.icns`.
+
+The `UI_TEST=1` run includes the extension flow. With Node on PATH it launches the generated bundle against a disposable movie and checks preview, file changes, revocation and undo. Without Node it tests the desktop server directly. The smoke build suppresses external installation when `FJORDCUT_SMOKE_DIR` is set. For a manual check, use a normal build, install the generated file in Claude Desktop, then share a sample movie. Check that Claude can edit it, that stopping sharing blocks new requests and that the ChatGPT guide leaves client settings alone until Connect is clicked.
+
 ### Long-form and agent checks
 
 Set VLOG_TEST=1 for a complete four-hour scan and 20-minute edit through stdio. VLOG_EXPORT=1 also renders and independently decodes every frame of the 20-minute result. Add VLOG_UHD=1 for a 3840 × 2160 HEVC Main 10 source at 30 fps and a 4K H.264 export. This optional check may take tens of minutes. The faster alternative uses a low-resolution 2 fps source and a 720p24 output. The scenes repeat to bound storage. These are timing, picture and workflow fixtures with known black intervals. They cannot establish story quality on real camera material.

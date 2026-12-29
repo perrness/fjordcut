@@ -1,0 +1,120 @@
+"""Use a real Fjordcut window and its generated Claude bundle, without a Claude account."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+import zipfile
+
+from feedback import background
+from workflow import Client
+
+
+class Extension(Client):
+    def __init__(self, exe, state):
+        package = state/"extensions/Fjordcut.mcpb"
+        with zipfile.ZipFile(package) as bundle:
+            entry = json.loads(bundle.read("manifest.json"))["server"]
+            assert Path(json.loads(bundle.read("server/fjordcut.json"))) == exe
+            assert entry["mcp_config"] == dict(command="node", args=["${__dirname}/server/index.js"])
+            server = bundle.extract(entry["entry_point"], state)
+            bundle.extract("server/fjordcut.json", state)
+        node = shutil.which("node")
+        command = [node, server] if node else [exe, "mcp", "--desktop"]
+        if not node:
+            print("No Node installed, testing the desktop server without the launcher.")
+        self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     text=True, env=dict(os.environ, FJORDCUT_STATE_DIR=str(state)))
+        self.seq = 0
+        self.state = None
+
+
+def check_extension(exe, root, folder, client, env):
+    state = folder/"Claude test ø"
+    state.mkdir()
+    (state/"preferences.json").write_text(json.dumps(dict(automatic_updates=False)))
+    selected = "Sjøen dag 2.fjord"
+    movies = folder/"Mine filmer"
+    movies.mkdir()
+    shortcut = folder/"Snarvei"
+    shortcut.symlink_to(movies, target_is_directory=True)
+    project = movies/selected
+    video = movies/"Sjøen.mov"
+    shutil.copyfile(root/"sky.mov", video)
+    relative = str(project.relative_to(root))
+    client.call("create_project", project=relative)
+    client.call("import_media", project=relative, revision=1, paths=[str(video.relative_to(root))])
+    config = dict(env, FJORDCUT_SMOKE_MODE="extension", FJORDCUT_STATE_DIR=str(state))
+    # Open through an alias to the folder, never a symlink to the film itself.
+    with subprocess.Popen([exe, shortcut/selected], env=config) as gui:
+        def wait(name):
+            deadline = time.monotonic() + 15
+            while not (folder/name).exists():
+                assert gui.poll() is None and time.monotonic() < deadline, name
+                time.sleep(0.05)
+
+        wait("sharing")
+        for directory in [folder, movies]:
+            assert not (directory/".codex").exists() and not (directory/".mcp.json").exists()
+        with Extension(exe, state) as claude:
+            shared = claude.call("get_shared_project")
+            assert shared["project"] == selected and str(folder) not in json.dumps(shared)
+            movie = dict(project=selected, share_id=shared["share_id"])
+            snap = claude.call("get_project", **shared, limit=0)
+            assert snap["media_count"] == 1 and snap["revision"] == 2
+            assert snap["project_ref"] == shared["project_ref"]
+            wrong = dict(movie, project_ref="another-movie", limit=0)
+            assert claude.request("tools/call", dict(name="get_project", arguments=wrong))["isError"]
+            result = claude.call("edit_timeline", **movie, revision=2, edits=[
+                dict(op="append", media=1), dict(op="format", name="From Claude")])
+            assert result["revision"] == 3
+            wait("history")
+            after = claude.call("get_project", **movie, limit=0)
+            assert after["revision"] == 5 and after["clip_count"] == 1
+            claude.call("preview_timeline", **movie, times_ms=[0])
+            pending = background(claude, **movie, editor_only=True)
+            assert claude.request("ping", {}) == {}
+            (folder/"stop").touch()
+            wait("stopped")
+            reply = json.loads(claude.proc.stdout.readline())
+            assert reply["id"] == pending and reply["result"]["isError"]
+            for name in ["get_shared_project", "get_project", "undo_redo"]:
+                args = {} if name == "get_shared_project" else dict(movie)
+                if name == "undo_redo":
+                    args["revision"] = 5
+                assert claude.request("tools/call", dict(name=name, arguments=args))["isError"]
+            (folder/"reshare").touch()
+            wait("reshared")
+            next_share = claude.call("get_shared_project")
+            assert next_share["share_id"] != movie["share_id"]
+            share_id = next_share["share_id"]
+            scan = claude.call("scan_footage", project=selected, revision=5,
+                               share_id=share_id, vision=False)
+            page = dict(scan_id=scan["scan_id"], offset=0, share_id=share_id)
+            ready = claude.call("scan_status", **page, wait_ms=5000)
+            assert ready["status"] == "complete" and ready["samples"] > 0
+            client.call("edit_timeline", project=relative, revision=5,
+                        edits=[dict(op="format", name="Folder edit")])
+            # The old scan is still in memory when the project is replaced.
+            late = claude.request("tools/call", dict(name="scan_status", arguments=page))
+            (folder/"external").touch()
+            wait("undone")
+            assert claude.request("tools/call", dict(name="get_shared_project"))["isError"]
+            (folder/"share-before-home").touch()
+            wait("shared-before-home")
+            last = claude.call("get_shared_project")
+            assert claude.call("get_project", **last, limit=0)["revision"] == 7
+            (folder/"home").touch()
+            wait("returned")
+            assert claude.request("tools/call", dict(name="get_project", arguments=last))["isError"]
+            assert claude.request("tools/call", dict(name="get_shared_project"))["isError"]
+        (folder/"done").touch()
+        assert gui.wait(timeout=10) == 0
+        assert late["isError"] and all(p["type"] != "image" for p in late["content"]), \
+            "Cached footage returned after an external edit"
+    after = client.call("get_project", project=relative, limit=0)
+    assert after["revision"] == 7 and after["clip_count"] == 1
+    client.call("undo_redo", project=relative, revision=7)
+    assert client.call("get_project", project=relative, limit=0)["clip_count"] == 0
+    print("Pass: ChatGPT setup, Claude bundle, sharing, edit, preview, revoke, folder sync, undo and Home.", flush=True)

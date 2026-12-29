@@ -27,7 +27,9 @@ Projects live where you save them. Preferences and recent project information ar
 
 ### Optional agent connection
 
-In builds from main, choose **MCP**, select the folder containing your project and media, then choose **Connect** for Codex or Claude Code. Open that folder in a new session of your client. Reconnect after moving the app or project. For **Process comments**, Fjordcut looks for a native `codex.exe` or `claude.exe` in local installation folders, including `%USERPROFILE%\.local\bin`. You can also use a connected MCP session to handle comments. See the [MCP guide](MCP.md) for project access and editing commands. In 0.1.6, copy the command from **MCP** and run it in PowerShell.
+Open **AI assistant** in a build from main. Choose **Install** for Claude Desktop and approve the local extension in Claude. If Windows has no default app for the file, use **Show Fjordcut.mcpb** and open it with Claude Desktop. Use **Share movie** to grant access to one open movie. Reinstall the extension if you move the portable Fjordcut folder. **Show setup** for ChatGPT explains how to connect the folder to Codex.
+
+For Codex or Claude Code, choose **AI assistant → MCP settings**, select the folder containing your project and media, then choose **Connect** for Codex or Claude Code. Open that folder in a new session of your client. Reconnect after moving the app or project. For **Process comments**, Fjordcut looks for a native `codex.exe` or `claude.exe` in local installation folders, including `%USERPROFILE%\.local\bin`. You can also use a connected MCP session to handle comments. See the [MCP guide](MCP.md) for project access and editing commands. In 0.1.6, copy the command from **MCP** and run it in PowerShell.
 
 ## Build from source
 

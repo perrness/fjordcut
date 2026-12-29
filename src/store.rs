@@ -1,12 +1,13 @@
 //! Both the UI and MCP use this store. Every saved edit, including undo, has a
 //! new revision. A sibling lock file stays put across atomic project renames.
-use crate::language::tr;
+use crate::{agents::share::Grant, language::tr};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, OpenOptions},
+    hash::{DefaultHasher, Hasher},
     io::{Read, Write},
     path::{Path, PathBuf},
 };
@@ -18,10 +19,21 @@ const FORMAT: u32 = 2;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_HISTORY: usize = 40;
 
+// Revisions and inode numbers alone miss files rewritten in place. Compare the
+// actual serialized bytes across the editor and the bundled MCP subprocess.
+fn file_id(inode: u64, bytes: &[u8]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    hash.write_u64(inode);
+    hash.write(bytes);
+    hash.finish()
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Snapshot {
     #[serde(skip)]
     pub inode: u64,
+    #[serde(skip)]
+    pub file_id: u64,
     pub revision: u64,
     pub project: Project,
     pub can_undo: bool,
@@ -32,6 +44,8 @@ pub struct Snapshot {
 struct Document {
     #[serde(skip)]
     inode: u64,
+    #[serde(skip)]
+    file_id: u64,
     format: u32,
     revision: u64,
     project: Project,
@@ -82,9 +96,40 @@ impl HistoryEntry {
 #[derive(Clone, Debug)]
 pub struct Store {
     pub path: PathBuf,
+    pub(crate) shared: Option<Grant>,
+}
+
+struct Source {
+    inode: u64,
+    file_id: u64,
+    bytes: Vec<u8>,
+}
+
+/// A cheap hint for the sharing indicator. Every shared read or write still
+/// checks the file contents, even when timestamps have not changed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    changed: (i64, i64),
+    identity: u64,
 }
 
 impl Store {
+    pub(crate) fn stamp(&self) -> Option<FileStamp> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let meta = self.path.metadata().ok()?;
+        Some(FileStamp {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+            #[cfg(unix)]
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            identity: crate::files::identity_at(&self.path).ok()?,
+        })
+    }
+
     pub fn new(path: &Path) -> Result<Self> {
         ensure!(
             path.extension()
@@ -101,7 +146,13 @@ impl Store {
                 "Project files cannot be symbolic links"
             )
         );
-        Ok(Self { path })
+        Ok(Self { path, shared: None })
+    }
+
+    pub(crate) fn shared(grant: &Grant) -> Result<Self> {
+        let mut store = Self::new(&grant.project)?;
+        store.shared = Some(grant.clone());
+        Ok(store)
     }
 
     fn lock(&self) -> Result<File> {
@@ -121,7 +172,7 @@ impl Store {
         Ok(file)
     }
 
-    fn read(&self) -> Result<Document> {
+    fn source(&self) -> Result<Source> {
         let mut bytes = vec![];
         let file = crate::files::regular(&self.path, OpenOptions::new().read(true)).with_context(
             || {
@@ -142,7 +193,35 @@ impl Store {
             bytes.len() <= MAX_BYTES,
             tr("Prosjektfilen er for stor", "Project file too large")
         );
-        let mut doc: Document = serde_json::from_slice(&bytes)
+        let inode = crate::files::identity(&file)?;
+        Ok(Source {
+            inode,
+            file_id: file_id(inode, &bytes),
+            bytes,
+        })
+    }
+
+    fn checked_source(&self) -> Result<Source> {
+        let Some(grant) = &self.shared else {
+            return self.source();
+        };
+        grant.read(|| {
+            ensure!(
+                crate::files::canonical(&self.path)? == grant.project,
+                "Sharing changed"
+            );
+            let source = self.source()?;
+            Ok((source.file_id, source))
+        })
+    }
+
+    pub(crate) fn verify_shared(&self) -> Result<()> {
+        self.checked_source().map(drop)
+    }
+
+    fn read(&self) -> Result<Document> {
+        let source = self.checked_source()?;
+        let mut doc: Document = serde_json::from_slice(&source.bytes)
             .context(tr("Ugyldig Fjordcut-prosjekt", "Invalid Fjordcut project"))?;
         ensure!(
             matches!(doc.format, 1 | FORMAT),
@@ -156,7 +235,8 @@ impl Store {
             doc.undo.len() + doc.redo.len() <= MAX_HISTORY,
             tr("Ugyldig historikk", "Invalid history length")
         );
-        doc.inode = crate::files::identity(&file)?;
+        doc.inode = source.inode;
+        doc.file_id = source.file_id;
         doc.project.validate()?;
         Ok(doc)
     }
@@ -169,6 +249,7 @@ impl Store {
         let _lock = self.lock()?;
         let doc = Document {
             inode: 0,
+            file_id: 0,
             format: FORMAT,
             revision: 1,
             project,
@@ -208,12 +289,29 @@ impl Store {
         )?;
         tmp.write_all(&bytes)?;
         tmp.as_file().sync_all()?;
+        let previous = doc.file_id;
         doc.inode = crate::files::identity(tmp.as_file())?;
+        doc.file_id = file_id(doc.inode, &bytes);
         if create {
+            ensure!(self.shared.is_none(), "Cannot create a shared project");
             tmp.persist_noclobber(&self.path).context(tr(
                 "Kan ikke opprette prosjektet. Velg et nytt filnavn.",
                 "Could not create the project. Choose a new file name.",
             ))?;
+        } else if let Some(grant) = &self.shared {
+            // History, validation and syncing may take time. Recheck the
+            // actual file under the same lock that serializes Stop sharing.
+            grant.commit(previous, doc.file_id, || {
+                let before = self.stamp().context("Missing shared movie")?;
+                ensure!(
+                    crate::files::canonical(&self.path)? == grant.project
+                        && self.source()?.file_id == previous
+                        && self.stamp() == Some(before),
+                    tr("Filmen er byttet ut.", "The movie was replaced.")
+                );
+                tmp.persist(&self.path)?;
+                Ok(())
+            })?;
         } else {
             tmp.persist(&self.path)?;
         }
@@ -320,6 +418,7 @@ impl Document {
     fn snapshot(self) -> Snapshot {
         Snapshot {
             inode: self.inode,
+            file_id: self.file_id,
             revision: self.revision,
             project: self.project,
             can_undo: !self.undo.is_empty(),

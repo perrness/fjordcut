@@ -128,9 +128,23 @@ Bruk en mal eller en palett som utgangspunkt. Skygger i blågrønt og varmere h�
 
 Lagre verdiene som en mal i prosjektet. ⌘C og ⌥⌘V kopierer også kamera-LUT. Kontroller profilene når du bruker samme mal på flere kameraer. Prosjektet er Rec.709 SDR, også ved 10-bits eksport.
 
-## Agent og svar
+## KI-assistent og svar
 
-Trykk MCP og velg en egen mappe for prosjektet og mediene. Trykk Koble til ved Codex eller Claude Code. Åpne samme mappe i en ny lokal økt. Godkjenn mappen og Fjordcut når klienten spør.
+Trykk KI-assistent. For Claude Desktop må mediene ligge i samme mappe som den åpne .fjord-filen eller i undermapper. Klienten kan dele tekst, filnavn, bilder og lydutdrag med KI-tjenesten.
+
+### Claude Desktop
+
+Trykk Installer og godkjenn utvidelsen i Claude Desktop. Hvis ingenting skjer, velg Vis Fjordcut.mcpb og åpne filen i Claude. Gjenta installasjonen hvis du flytter Fjordcut-appen.
+
+Velg Del film i Fjordcut. Lukk panelet og spør Claude «Kan du lage en grovklipp på 45 sekunder av filmen jeg deler fra Fjordcut?» Utvidelsen kan lese og redigere den delte filmen med mediene i biblioteket. Import og eksport gjør du i Fjordcut. Velg Stopp deling når du er ferdig. Delingen stopper også når du lukker eller bytter film. Hvis en annen app erstatter eller overskriver filmfilen, må du åpne og dele den på nytt.
+
+### ChatGPT
+
+Velg Vis oppsett og trykk Koble til ved Codex. Velg Codex i ChatGPT-appen og åpne samme prosjektmappe i en ny lokal økt. Godkjenn Fjordcut og lim inn instruksen fra filmen. Bruk bare en mappe du stoler på. Codex får tilgang til hele mappen.
+
+### Codex og Claude Code
+
+Trykk MCP-innstillinger og velg en egen mappe for prosjektet og mediene. Trykk Koble til ved Codex eller Claude Code. Åpne samme mappe i en ny lokal økt. Godkjenn mappen og Fjordcut når klienten spør.
 
 Klar betyr at oppsettet er lagret i mappen. Aktiv økt betyr at klienten har startet serveren. Koble fra fjerner oppsettet for nye økter. Lukk aktive økter i klienten. Innstillingsfilene inneholder lokale filstier. Sjekk dem før du deler mappen.
 
@@ -150,9 +164,9 @@ Høyreklikk der du mener og skriv «la dette spille litt lenger». Bruk R for et
 
 ### La agenten lytte mens du ser filmen
 
-Når du har koblet til, trykk på Kopier lytteprompt i MCP eller under ⇧R. Lim den inn én gang i Claude Code eller Codex i samme prosjektmappe. Prompten ber agenten behandle både åpne og nye ønsker. Agenten lytter etter skriftlige kommentarer. Fjordcut bruker ikke mikrofonen til dette.
+Når du har koblet til, trykk på Kopier lytteprompt i MCP-innstillingene eller under ⇧R. Lim den inn én gang i Claude Code eller Codex i samme prosjektmappe. Prompten ber agenten behandle både åpne og nye ønsker. Agenten lytter etter skriftlige kommentarer. Fjordcut bruker ikke mikrofonen til dette.
 
-MCP lytter betyr at agenten venter på en kommentar til denne filmen. Høyreklikk i bildet, skriv «litt mer farge her» og trykk ⌘Enter. Se videre. Trykk ⇧R for å lese svaret eller følge opp med «litt mindre» i samme samtale.
+MCP lytter eller Deler og lytter betyr at agenten venter på en kommentar til denne filmen. Høyreklikk i bildet, skriv «litt mer farge her» og trykk ⌘Enter. Se videre. Trykk ⇧R for å lese svaret eller følge opp med «litt mindre» i samme samtale.
 
 Indikatoren kan forsvinne mens agenten jobber eller venter på godkjenning. Sjekk klienten hvis den ikke kommer tilbake. Kommentarene er lagret selv om økten stopper. Stopp oppdraget i klienten før du behandler en samlet runde. Økten fortsetter hvis du bare lukker panelet i Fjordcut.
 

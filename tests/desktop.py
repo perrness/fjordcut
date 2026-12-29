@@ -379,6 +379,9 @@ def run(exe, root, command, count):
             sounds=c.call("get_project",project=project,track="sounds")["sounds"]
             assert [s["at_ms"] for s in sounds]==[2000,8000], sounds
             print("Pass: click jumps to first use, double-click inserts a copy at the previous playhead.",flush=True)
+        if command in ("extension","all"):
+            from extension import check_extension
+            check_extension(exe, root, folder, c, env)
         if command in ("feedback","all"):
             check_feedback(exe,root,folder,c,env)
         if command in ("controls","all"):
