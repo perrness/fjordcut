@@ -53,6 +53,33 @@ impl Editor {
             eprintln!("mode {} step {}", self.test.mode, self.test.input);
             std::process::exit(1);
         }
+        if matches!(self.test.mode.as_str(), "skill-codex" | "skill-claude") {
+            let agent = self.test.agent();
+            match self.test.input {
+                0 => {
+                    assert_eq!(
+                        self.store.as_ref().unwrap().path,
+                        folder.join("skill.fjord")
+                    );
+                    assert_eq!(self.root, folder);
+                    self.show_dialog(Dialog::Connect);
+                    self.test.input = 1;
+                }
+                7 if self.test.bench.phase.elapsed() >= Duration::from_millis(300) => {
+                    assert!(!agent.skill_path(&folder).exists());
+                    ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+                    self.test.input = 8;
+                }
+                8 if Self::save_shot(ctx, &folder.join("preview.png")) => self.test.input = 9,
+                12 => {
+                    assert!(agent.skill_installed(&folder).unwrap());
+                    assert!(!self.agents.sharing() && !self.dirty);
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.test.mode == "extension" {
             match self.test.input {
                 0 => {
@@ -843,6 +870,25 @@ impl Editor {
                 });
             }
         };
+        if matches!(self.test.mode.as_str(), "skill-codex" | "skill-claude") {
+            let key = match step {
+                1..=3 => egui::Id::new("skill-info"),
+                4..=6 => egui::Id::new(("skill", self.test.agent().name())),
+                9..=11 => egui::Id::new("skill-install"),
+                _ => return,
+            };
+            if let Some(r) = ctx.data(|d| d.get_temp::<Rect>(key)) {
+                let pos = r.center();
+                pointer(pos.x, pos.y, None);
+                if matches!(step, 3 | 6 | 11) {
+                    pointer(pos.x, pos.y, Some(true));
+                    pointer(pos.x, pos.y, Some(false));
+                    self.test.bench.phase = Instant::now();
+                }
+                self.test.input += 1;
+            }
+            return;
+        }
         if self.test.mode == "extension" {
             let key = match step {
                 1..=3 | 5..=7 => "chatgpt-setup",

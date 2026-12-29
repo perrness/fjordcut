@@ -32,6 +32,15 @@ Pakken er laget lokalt og er usignert. Installer bare pakken du nettopp laget i 
 
 Fjordcut legger til én server med navnet fjordcut i .codex/config.toml for Codex eller .mcp.json for Claude Code. Innstillingene inneholder lokale filstier og kan bli med hvis du deler prosjektmappen. Velg Oppdater sti hvis du har flyttet appen eller prosjektmappen. Lukk også aktive økter i klienten. Et manuelt oppsett med samme navn kan ha forrang. Se [Codex MCP](https://developers.openai.com/codex/mcp/) og [Claude Code MCP](https://code.claude.com/docs/en/mcp).
 
+### Fjordcut skill
+
+Under **KI-assistent** kan du installere [Fjordcut skill](../skills/fjordcut/SKILL.md) med [musikkveiledningen](../skills/fjordcut/references/music.md). Velg **Mer info** for å lese om klipp, farger og lyd. Huk av for ønsket klient, sjekk stien og trykk **Installer**. Filene følger med appen og installeres lokalt i prosjektmappen.
+
+- [Codex](https://learn.chatgpt.com/docs/build-skills) bruker `.agents/skills/fjordcut`. Skriv `$fjordcut` foran oppdraget.
+- [Claude Code](https://code.claude.com/docs/en/skills) bruker `.claude/skills/fjordcut`. Skriv `/fjordcut` foran oppdraget.
+
+Koble til via MCP og åpne mappen i en ny lokal økt. **Koble fra** lar skillen ligge. Du kan finne filene med **Vis i mappe**. Behold hele mappen samlet hvis du flytter den. Fjordcut overskriver ikke en annen utgave av skillen.
+
 ## Samarbeid om samme film
 
 - Appen leser inn lagrede endringer fra MCP når den er ledig. Hver gruppe fra edit_timeline blir ett steg du kan angre med ⌘Z. En endring i appen vises for klienten etter lagring. En åpen dialog, aktiv musebevegelse, import eller lokale endringer kan utsette innlesingen.
@@ -111,6 +120,15 @@ The server uses [MCP stdio](https://modelcontextprotocol.io/specification/2025-1
 In **AI assistant → MCP settings**, choose a dedicated folder and click **Connect** for the client you use. Reopen that folder in a fresh local session. [Codex](https://developers.openai.com/codex/mcp/) reads the folder’s `.codex/config.toml` after project trust. [Claude Code](https://code.claude.com/docs/en/mcp) reads `.mcp.json` and may ask for permission. Claude desktop users should open the Code tab. Check the selected folder carefully and only approve settings you trust.
 
 Fjordcut stores the executable and folder as absolute paths. Check these hidden files before sharing your project. **Disconnect** removes Fjordcut’s entry for future sessions. Close existing sessions separately. If the app or the project folder moves, use **Update path** to repair a previous Fjordcut setup. If you already set up a server named `fjordcut` manually, check that your client uses the right folder. A different existing entry will be preserved.
+
+### Fjordcut skill
+
+In **AI assistant**, click **More info** to learn how the optional [Fjordcut skill](../skills/fjordcut/SKILL.md) helps with story, pacing, shot matching, [music and mixing](../skills/fjordcut/references/music.md). Check the box for your client, review the full path and click **Install**. The app includes all files and installs them locally in the project folder.
+
+- [Codex](https://learn.chatgpt.com/docs/build-skills) uses `.agents/skills/fjordcut`. Start your request with `$fjordcut`.
+- [Claude Code](https://code.claude.com/docs/en/skills) uses `.claude/skills/fjordcut`. Start your request with `/fjordcut`.
+
+Connect via MCP and open that folder in a fresh local session. **Disconnect** leaves the skill in place. Choose **Show in folder** to locate the files. Keep the folder together if you move it. Fjordcut preserves any different copy of the skill.
 
 ### Listen while you watch
 

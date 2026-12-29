@@ -170,6 +170,14 @@ Configured means the settings are saved in the folder. Active session means the 
 
 Use a client you trust. It can send text, file names, frames and audio clips to the model provider. Its account terms and usage limits apply.
 
+### Fjordcut skill
+
+Fjordcut skill is an optional guide to storytelling, editing, color grading, music and sound mixing. Click More info in AI assistant to see how to use it.
+
+Open a movie or choose a project folder. Check Codex or Claude Code next to Fjordcut skill. Review the full path and click Install for your client. The files go in .agents/skills/fjordcut for Codex or .claude/skills/fjordcut for Claude Code inside the project folder. You can copy the path and choose Show in folder after installation. Fjordcut preserves custom changes.
+
+Connect in MCP settings to give your agent access to the movie. Open the same folder in a new local session and type $fjordcut in Codex or /fjordcut in Claude Code followed by your request. Disconnect leaves the guide in place.
+
 ### Request a rough cut
 
 Choose duration, pacing and colors and copy the editing brief to your client. Describe the trip, essential scenes and atmosphere. Ask for a named version before major changes and a contact sheet before export.

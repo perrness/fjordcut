@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
     io::{ErrorKind, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -94,6 +94,19 @@ fn read(path: &Path) -> Result<Option<(String, FileIdentity)>> {
     Ok(Some((original, identity)))
 }
 
+pub(super) fn project_folder(folder: &Path) -> Result<PathBuf> {
+    let root = files::canonical(folder)?;
+    let home = std::env::home_dir().and_then(|p| files::canonical(&p).ok());
+    ensure!(
+        root.is_dir() && root.parent().is_some() && home.is_some_and(|p| !p.starts_with(&root)),
+        tr(
+            "Velg en egen mappe for filmen.",
+            "Choose a dedicated folder for your movie."
+        )
+    );
+    Ok(root)
+}
+
 impl Agent {
     pub fn link(self, root: &Path) -> Result<Link> {
         self.settings(root, None)
@@ -109,15 +122,7 @@ impl Agent {
     }
 
     fn settings(self, folder: &Path, change: Option<bool>) -> Result<Link> {
-        let root = files::canonical(folder)?;
-        let home = std::env::home_dir().and_then(|p| files::canonical(&p).ok());
-        ensure!(
-            root.is_dir() && root.parent().is_some() && home.is_some_and(|p| !p.starts_with(&root)),
-            tr(
-                "Velg en egen mappe for filmen.",
-                "Choose a dedicated folder for your movie."
-            )
-        );
+        let root = project_folder(folder)?;
         let file = root.join(self.config());
         let parent = file.parent().context(invalid())?;
         match parent.symlink_metadata() {

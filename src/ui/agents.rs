@@ -1,5 +1,6 @@
 //! Project-scoped MCP setup and the explicit "run open comments" action.
 mod claude;
+mod skill;
 
 use super::{Dialog, Editor, platform, style::*};
 use crate::{
@@ -25,6 +26,7 @@ pub(super) struct Panel {
     pub(super) chatgpt: bool,
     pub(super) advanced: bool,
     claude: claude::Setup,
+    skill: skill::Setup,
     refreshed: Option<Instant>,
     clients: Vec<Result<Link>>,
     pub run: Option<Run>,
@@ -39,6 +41,10 @@ pub(super) struct Round {
 }
 
 impl Panel {
+    pub(super) fn reset_skill(&mut self) {
+        self.skill = Default::default();
+    }
+
     pub(super) fn sharing(&self) -> bool {
         self.share.is_some()
     }
@@ -96,6 +102,7 @@ impl Editor {
 
     pub(super) fn choose_agent_folder(&mut self, path: &Path) -> Result<()> {
         self.root = crate::files::canonical(path)?;
+        self.agents.reset_skill();
         self.agents.chosen = true;
         self.agents.refreshed = None;
         // Remember the explicit choice for nested films without requiring
@@ -327,6 +334,14 @@ impl Editor {
             .max_height(height)
             .show(ui, |ui| self.connections(ui, ctx));
     }
+
+    fn skill_settings(&mut self, ui: &mut Ui) {
+        let root = self.has_agent_folder().then_some(self.root.as_path());
+        if self.agents.skill.show(ui, root) {
+            self.perform(Self::pick_root);
+        }
+    }
+
     fn connections(&mut self, ui: &mut Ui, ctx: &Context) {
         ui.set_width(ui.available_width() - 9.);
         self.desktop_settings(ui);
@@ -354,6 +369,7 @@ impl Editor {
                 self.agents.advanced = !self.agents.advanced;
             }
             if !self.agents.advanced {
+                self.skill_settings(ui);
                 return;
             }
         }
@@ -527,7 +543,7 @@ impl Editor {
                 "Open the same folder in a new local Codex or Claude Code session. Approve the folder and Fjordcut when prompted. The settings files contain local paths.",
             ),
         );
-        if let Some(project) = project {
+        if project.is_some() {
             ui.add_space(4.);
             ui.separator();
             let listening = self.listening();
@@ -572,7 +588,6 @@ impl Editor {
                     self.perform(|s| s.show_feedback(None, true));
                 }
             });
-            self.edit_brief(ui, ctx, &project);
         } else if self.store.is_none() {
             caption(
                 ui,
@@ -581,6 +596,10 @@ impl Editor {
                     "Open a film to copy a listening prompt for Claude Code or Codex.",
                 ),
             );
+        }
+        self.skill_settings(ui);
+        if let Some(project) = project {
+            self.edit_brief(ui, ctx, &project);
         }
     }
 

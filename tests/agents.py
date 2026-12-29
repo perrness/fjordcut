@@ -220,6 +220,28 @@ def check(exe, root, case):
         print(f"Pass: project MCP setup, queued review and disconnect ({case}).",flush=True)
 
 
+def check_skill(exe, root, client):
+    with tempfile.TemporaryDirectory(prefix="Fjord Øy ", dir=root) as tmp:
+        folder = Path(tmp).resolve()
+        state = folder/"state"
+        state.mkdir()
+        (state/"preferences.json").write_text(json.dumps({"english": client == "claude"}))
+        env = dict(os.environ, FJORDCUT_STATE_DIR=str(state), FJORDCUT_SMOKE_DIR=str(folder),
+                   FJORDCUT_SMOKE_MODE="skill-"+client)
+        with Client(exe, folder) as session:
+            session.call("create_project", project="skill.fjord")
+        before = (folder/"skill.fjord").read_bytes()
+        subprocess.run([exe, folder/"skill.fjord"], env=env, check=True, timeout=42)
+        assert (folder/"skill.fjord").read_bytes() == before
+        assert not (folder/".codex").exists() and not (folder/".mcp.json").exists()
+        assert not (folder/(".agents" if client == "claude" else ".claude")).exists()
+        target = folder/(".claude" if client == "claude" else ".agents")/"skills/fjordcut"
+        source = Path(__file__).resolve().parents[1]/"skills/fjordcut"
+        for relative in ["SKILL.md", "agents/openai.yaml", "references/music.md"]:
+            assert (target/relative).read_bytes() == (source/relative).read_bytes()
+        print(f"Pass: optional Fjordcut skill in the movie folder ({client}).", flush=True)
+
+
 def check_listening(exe, root, english, manual=False):
     from feedback import background
 
@@ -378,6 +400,11 @@ def blocked_music_analysis(exe, root, action):
 
 
 if __name__=="__main__":
+    if not sys.argv[3:] or sys.argv[3:] == ["skill"]:
+        for client in ["codex", "claude"]:
+            check_skill(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), client)
+        if sys.argv[3:]:
+            sys.exit(0)
     if not sys.argv[3:] or sys.argv[3:] == ["listen"]:
         for english in [False, True]:
             check_listening(Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve(),english)

@@ -170,6 +170,14 @@ Klar betyr at oppsettet er lagret i mappen. Aktiv økt betyr at klienten har sta
 
 Bruk en klient du stoler på. Den kan sende tekst, filnavn, bilder og lydutdrag til modelltilbyderen. Vilkårene og bruksgrensene for kontoen din gjelder.
 
+### Fjordcut skill
+
+Fjordcut skill er en valgfri veiledning for historiefortelling, klipp, farger, musikk og lydmiks. Trykk Mer info i KI-assistent for å se hvordan du bruker den.
+
+Åpne en film eller velg en prosjektmappe. Huk av for Codex eller Claude Code ved Fjordcut skill. Sjekk hele stien og trykk Installer ved ønsket klient. Codex får filene i .agents/skills/fjordcut og Claude Code i .claude/skills/fjordcut under prosjektmappen. Du kan kopiere stien og velge Vis i mappe etter installasjonen. Fjordcut overskriver ikke egne endringer.
+
+Koble til under MCP-innstillinger for å gi agenten tilgang til filmen. Åpne samme mappe i en ny lokal økt og skriv $fjordcut i Codex eller /fjordcut i Claude Code etterfulgt av oppdraget ditt. Koble fra lar veiledningen ligge i mappen.
+
 ### Bestill en grovklipp
 
 Velg varighet, rytme og farger og kopier klippeoppdraget til klienten. Beskriv turen, hvilke scener som må være med, og hvilken stemning du vil ha. Be om en arbeidsversjon før større endringer og et bildeark før eksport.

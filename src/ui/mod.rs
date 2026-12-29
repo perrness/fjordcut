@@ -1382,6 +1382,9 @@ impl Editor {
         if dialog == Dialog::Project {
             self.workspace.project_name = None;
         }
+        if dialog == Dialog::Connect {
+            self.agents.reset_skill();
+        }
         self.dialog = Some(dialog);
     }
 

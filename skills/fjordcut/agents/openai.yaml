@@ -1,0 +1,4 @@
+interface:
+  display_name: "Fjordcut skill"
+  short_description: "Klipp film med musikk, fargegradering og lydmiks"
+  default_prompt: "Bruk $fjordcut til å lage et filmatisk grovklipp av opptakene mine, finne passende musikk og vise meg et utkast."

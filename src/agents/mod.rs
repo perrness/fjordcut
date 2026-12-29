@@ -3,6 +3,7 @@ mod client;
 mod connect;
 pub(crate) mod extension;
 pub(crate) mod share;
+mod skill;
 #[cfg(windows)]
 mod windows;
 pub(crate) use client::Run;
