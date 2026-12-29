@@ -53,5 +53,6 @@ jobs:
             https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip \
             -o target/ffmpeg.zip
           echo 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd  target/ffmpeg.zip' | sha256sum -c -
-          unzip -j target/ffmpeg.zip '*/bin/ffmpeg.exe' -d "$deps/bin"
+          python -m zipfile -e target/ffmpeg.zip target
+          mv target/ffmpeg-9.1-essentials_build/bin/ffmpeg.exe "$deps/bin/"
       - run: cargo test --release --locked
