@@ -46,7 +46,7 @@ fn init(s: &mut Server) -> Result<()> {
         .find(|t| t["name"] == "analyze_music")
         .expect("analyze_music");
     assert_eq!(music["annotations"]["readOnlyHint"], true);
-    assert_eq!(tools.len(), 27);
+    assert_eq!(tools.len(), 31);
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         assert_eq!(
@@ -62,6 +62,10 @@ fn init(s: &mut Server) -> Result<()> {
         "transcription_status",
         "add_subtitles",
         "cancel_transcription",
+        "track_subject",
+        "tracking_status",
+        "cancel_tracking",
+        "apply_tracking",
     ] {
         assert!(tools.iter().any(|t| t["name"] == name));
     }
@@ -134,6 +138,79 @@ fn edits_are_atomic_and_revisioned_across_clients() -> Result<()> {
         call(&mut s, "get_project", file)["project"]["overlays"],
         json!([])
     );
+    Ok(())
+}
+
+#[test]
+fn mobile_edit_centres_the_subject_after_zoom_in_one_undo_step() -> Result<()> {
+    use fjordcut::{
+        model::{Kind, Media, Project},
+        store::Store,
+    };
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("Båt på sjøen.mov");
+    std::fs::write(&path, [])?;
+    let path = path.canonicalize()?;
+    #[cfg(windows)]
+    let path = dunce::simplified(&path).to_owned();
+    let mut p = Project::new("Film");
+    let video = p.import(Media {
+        id: 0,
+        path,
+        kind: Kind::Video,
+        duration_ms: 4000,
+        width: 1920,
+        height: 1080,
+        fps: 25.,
+        has_audio: false,
+        music: false,
+        freetouse: None,
+        prepared: false,
+        sample: None,
+    });
+    let id = p.append(video, 0, Some(2000))?;
+    p.append(video, 2000, None)?;
+    let project = "Film.fjord";
+    let store = Store::new(&dir.path().join(project))?;
+    store.create(p.clone())?;
+    let mut s = Server::new(dir.path())?;
+    init(&mut s)?;
+    for invalid in [
+        json!({"op":"transform","id":id,"subject":[1.1,0.5]}),
+        json!({"op":"transform","id":id,"subject":[0.1,0.5],"pan_y":0.2}),
+        json!({"op":"transform","id":id,"subject":[0.1,0.5],"fill":false}),
+        json!({"op":"format","aspect":"landscape","mobile":"fit"}),
+    ] {
+        let result = call(
+            &mut s,
+            "edit_timeline",
+            json!({"project":project,"revision":1,
+            "edits":[{"op":"format","mobile":"fill"}, invalid]}),
+        );
+        assert!(result["error"].is_string(), "{result}");
+        assert_eq!(store.load()?.project, p);
+    }
+    let result = call(
+        &mut s,
+        "edit_timeline",
+        json!({"project":project,"revision":1,"edits":[
+            {"op":"format","mobile":"fill"},
+            {"op":"transform","id":id,"zoom":2,"subject":[0.25,0.625]}
+        ]}),
+    );
+    assert_eq!(result["revision"], 2, "{result}");
+    let edited = store.load()?.project;
+    assert_eq!(edited.aspect.label(), "9:16");
+    assert!(edited.clips.iter().all(|c| c.fill));
+    let first = &edited.clips[0];
+    assert!((first.pan_x + 256. / 431.).abs() < 1e-9);
+    assert_eq!(first.pan_y, 0.5);
+    assert_eq!(edited.clips[1].pan_x, 0.);
+    assert_eq!(
+        call(&mut s, "undo_redo", json!({"project":project,"revision":2}))["revision"],
+        3
+    );
+    assert_eq!(store.load()?.project, p);
     Ok(())
 }
 

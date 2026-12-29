@@ -11,6 +11,8 @@ Under **Assets** in the [latest release](https://github.com/perrness/fjordcut/re
 
 Windows uses the same editing tools and project format as the Mac release. The viewer uses wgpu and WASAPI. Bundled FFmpeg programs handle video decoding and encoding on the CPU. Playback and export speed can differ from a Mac with hardware encoding. When exporting with audio, allow about 12 MB of extra space on the destination drive for every minute of the movie, including sections at normal speed. Title fonts and color rendering can differ slightly between platforms. The footage scanner measures properties such as motion, sharpness and brightness. Apple Vision subject labels are available on macOS only.
 
+In builds from main, choose **Ctrl+E → Mobile 9:16** for a 1080 × 1920 MP4 for Reels, Shorts or TikTok. To frame shots individually, choose **Adjust in a mobile copy**, select **Fill** and drag the picture in the viewer. **Ctrl+Z** undoes the drag. For a moving subject use **Clip → Track subject**, click a distinctive detail, then choose **Start tracking**. Scrub the preview and choose **Apply tracking**. The saved motion works on both platforms.
+
 ### Music in builds from main
 
 Choose **Find music** in the library or **Menu → Timeline → Find Music…**. Search and downloads use Windows' system `curl.exe` over HTTPS. Click a waveform to preview, choose **Download** and **Try in film**, then press **Enter** to keep your choice. The local MP3 plays through the bundled decoder and WASAPI. For personal, non-commercial social posts, choose **Copy credits** when exporting and paste the text into the description. See [Free To Use licensing](https://freetouse.com/license) and the [agent workflow](MCP.md#find-music-for-a-movie).

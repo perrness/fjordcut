@@ -5,6 +5,9 @@ mod catalog;
 mod catalog_test;
 mod chrome;
 mod edit;
+mod framing;
+#[cfg(feature = "ui-test")]
+mod framing_test;
 mod grading;
 mod guide;
 mod inspector;
@@ -23,6 +26,7 @@ mod smoke;
 mod style;
 mod subtitles;
 mod timeline;
+mod tracking;
 mod transport;
 mod updates;
 mod workers;
@@ -102,6 +106,7 @@ enum Dialog {
     Catalog,
     Export,
     Subtitles,
+    Tracking,
     Help,
     Updates,
     Connect,
@@ -125,6 +130,8 @@ struct Editor {
     test: smoke::Test,
     #[cfg(feature = "ui-test")]
     catalog_test: Option<catalog_test::Test>,
+    #[cfg(feature = "ui-test")]
+    framing_test: Option<framing_test::Test>,
     ctx: Context,
     #[cfg(not(windows))]
     menu_state: Option<(bool, u64)>,
@@ -197,6 +204,7 @@ struct Editor {
     rail: timeline::Rail,
     prefs: Preferences,
     render: Option<Job>,
+    mobile: framing::Mobile,
     remind_credits: bool,
     resolution: Resolution,
     codec: Codec,
@@ -204,6 +212,7 @@ struct Editor {
     export_quality: Quality,
     brief: brief::Brief,
     subtitles: subtitles::Panel,
+    tracking: Option<tracking::Panel>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -300,6 +309,8 @@ impl Editor {
             test: smoke::Test::new(),
             #[cfg(feature = "ui-test")]
             catalog_test: catalog_test::Test::new(),
+            #[cfg(feature = "ui-test")]
+            framing_test: framing_test::Test::new(),
             ctx: ctx.clone(),
             #[cfg(not(windows))]
             menu_state: None,
@@ -372,6 +383,7 @@ impl Editor {
             rail: Default::default(),
             prefs,
             render: None,
+            mobile: Default::default(),
             remind_credits: false,
             resolution: Resolution::FullHd,
             codec: Codec::H264,
@@ -379,6 +391,7 @@ impl Editor {
             export_quality: Quality::Balanced,
             brief: Default::default(),
             subtitles: Default::default(),
+            tracking: None,
         };
         #[cfg(not(windows))]
         let path = path.or(updates::take_restart_project(&state_folder(), &s.recent));
@@ -480,8 +493,10 @@ impl Editor {
         self.color_panel = Default::default();
         self.set_scopes(false);
         self.dialog = None;
+        self.mobile = Default::default();
         self.brief = Default::default();
         self.subtitles.update(false);
+        self.tracking = None;
         self.links = Default::default();
         self.review = Default::default();
         // A connection made from Home has no project position to restore.
@@ -571,6 +586,23 @@ impl Editor {
                 .input(|i| i.pointer.any_down() || i.pointer.any_released())
     }
 
+    fn read_external(&mut self) -> Result<(Snapshot, bool)> {
+        let store = self
+            .store
+            .as_ref()
+            .context(tr("Åpne et prosjekt først", "Open a project first"))?;
+        match store.load() {
+            Ok(snap) => Ok((snap, false)),
+            Err(_) if self.agents.sharing() => {
+                // A folder client may have saved since check_sharing.
+                // Revoke access before loading its edit in the editor.
+                self.stop_sharing();
+                Ok((self.store.as_ref().unwrap().load()?, true))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     fn watch(&mut self) {
         if self.watch_at.elapsed() < Duration::from_millis(600)
             || self.pointer_busy()
@@ -594,23 +626,12 @@ impl Editor {
             return;
         }
         self.watch_at = Instant::now();
-        let Some(store) = &self.store else {
-            return;
-        };
         let inode = self.inode();
-        if inode == self.saved_inode {
+        if self.store.is_none() || inode == self.saved_inode {
             return;
         }
-        let mut loaded = store.load();
-        let stopped = loaded.is_err() && self.agents.sharing();
-        if stopped {
-            // A folder client may have saved between check_sharing and
-            // watch. Revoke access before loading its edit in the editor.
-            self.stop_sharing();
-            loaded = self.store.as_ref().unwrap().load();
-        }
-        match loaded {
-            Ok(snapshot) => {
+        match self.read_external() {
+            Ok((snapshot, stopped)) => {
                 let answered = snapshot.project.feedback.iter().any(|n| {
                     n.status == crate::feedback::Status::Answered && !self.p.feedback.contains(n)
                 });
@@ -713,25 +734,22 @@ impl Editor {
         else {
             return Ok(false);
         };
-        self.create_at(&path, copy)?;
+        self.create_at(&path, copy.then(|| self.p.clone()))?;
         Ok(true)
     }
 
-    fn create_at(&mut self, path: &Path, copy: bool) -> Result<()> {
+    fn create_at(&mut self, path: &Path, copy: Option<Project>) -> Result<()> {
         let store = editor_store(path)?;
-        let mut p = if copy {
-            self.p.clone()
-        } else {
-            Project::new(tr("Min film", "My movie"))
-        };
+        let recover =
+            copy.is_some() && self.dialog == Some(Dialog::Conflict) && self.review.interrupted;
+        let mut p = copy.unwrap_or_else(|| Project::new(tr("Min film", "My movie")));
         p.name = path
             .file_stem()
             .and_then(|v| v.to_str())
             .unwrap_or(tr("Min film", "My movie"))
             .to_owned();
         let snap = store.create(p)?;
-        let draft = (copy && self.dialog == Some(Dialog::Conflict) && self.review.interrupted)
-            .then(|| std::mem::take(&mut self.review));
+        let draft = recover.then(|| std::mem::take(&mut self.review));
         self.use_project(store, snap);
         if let Some(review) = draft {
             self.review = review;
@@ -785,6 +803,29 @@ impl Editor {
             }
         }
         Ok(())
+    }
+
+    fn analysis_snapshot(&mut self) -> Result<Snapshot> {
+        let changed = tr(
+            "Prosjektet er endret. Start analysen på nytt.",
+            "Project changed. Start the analysis again.",
+        );
+        ensure!(!self.dirty && !self.importing, changed);
+        let (snap, stopped) = self.read_external()?;
+        if stopped || snap.revision != self.revision || snap.file_id != self.saved_file_id {
+            // An in-place write can leave both inode and revision intact.
+            // Reload now so a retry uses the new edit even if watch skips it.
+            self.accept(snap, true);
+            ensure!(
+                !stopped,
+                tr(
+                    "Prosjektet er endret. Delingen er avsluttet. Start analysen på nytt.",
+                    "Project changed. Sharing stopped. Start the analysis again.",
+                )
+            );
+            anyhow::bail!(changed);
+        }
+        Ok(snap)
     }
 
     fn history(&mut self, redo: bool) -> Result<()> {
@@ -860,12 +901,23 @@ impl Editor {
                     }
                 }
                 Response::Ready(..) => (),
-                Response::Review(request, image) => {
+                Response::Frame(request, image) => {
+                    self.workers.frames.ready();
                     if request == self.review.request {
                         self.review.loading = false;
                         self.review.poster = image.map(|img| {
                             self.ctx.load_texture("Review", img, TextureOptions::LINEAR)
                         });
+                    } else if let Some(panel) = &mut self.tracking
+                        && panel.request == Some(request)
+                    {
+                        panel.request = None;
+                        panel.poster = image.map(|img| {
+                            self.ctx
+                                .load_texture("Tracking", img, TextureOptions::LINEAR)
+                        });
+                    } else {
+                        self.mobile.receive(&self.ctx, request, image);
                     }
                 }
                 Response::Scopes(m) => self.scopes.received(&self.ctx, *m),
@@ -1010,6 +1062,7 @@ impl Editor {
     }
 
     fn refresh(&mut self) {
+        self.brief.follow_aspect(self.p.aspect);
         if self.music.take().is_some() {
             self.pause();
         }
@@ -1379,6 +1432,10 @@ impl Editor {
         if dialog == Dialog::Conflict && self.dialog == Some(Dialog::Feedback) {
             self.interrupt_feedback();
         }
+        if dialog == Dialog::Export {
+            self.mobile.at = self.head;
+            self.mobile.preview = None;
+        }
         if dialog == Dialog::Project {
             self.workspace.project_name = None;
         }
@@ -1470,7 +1527,9 @@ impl eframe::App for Editor {
     fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
         self.menu_input(input);
         #[cfg(feature = "ui-test")]
-        if let Some(test) = &mut self.catalog_test {
+        if let Some(test) = &mut self.framing_test {
+            test.input(_ctx, input, self.preview_rect);
+        } else if let Some(test) = &mut self.catalog_test {
             test.input(_ctx, input);
         } else {
             #[cfg(not(windows))]
@@ -1503,8 +1562,14 @@ impl eframe::App for Editor {
             });
         self.subtitles
             .update(self.dialog == Some(Dialog::Subtitles));
+        if self.dialog != Some(Dialog::Tracking) {
+            self.tracking = None;
+        }
         if self.dialog != Some(Dialog::Catalog) {
             self.catalog = None;
+        }
+        if self.dialog != Some(Dialog::Export) || !self.mobile.active || self.render.is_some() {
+            self.mobile.preview = None;
         }
         #[cfg(not(windows))]
         {
@@ -1522,7 +1587,10 @@ impl eframe::App for Editor {
         #[cfg(not(windows))]
         self.update_menus(ctx);
         #[cfg(feature = "ui-test")]
-        if let Some(mut test) = self.catalog_test.take() {
+        if let Some(mut test) = self.framing_test.take() {
+            self.test_mobile(ctx, &mut test);
+            self.framing_test = Some(test);
+        } else if let Some(mut test) = self.catalog_test.take() {
             self.test_catalog(ctx, &mut test);
             self.catalog_test = Some(test);
         } else {

@@ -4,7 +4,7 @@ use super::{Editor, style::*};
 use crate::{
     color::Look,
     language::{tr, translated},
-    model::{Kind, Ms, Project},
+    model::{Aspect, Kind, Ms, Project},
 };
 use anyhow::{Result, ensure};
 use eframe::egui::{ComboBox, Context, RichText, Ui, vec2};
@@ -12,8 +12,11 @@ use egui_phosphor::regular as i;
 use std::path::Path;
 
 pub(super) struct Brief {
+    pub(super) mobile: bool,
+    explicit_format: bool,
     target: Ms,
     shot: Ms,
+    other_timing: (Ms, Ms),
     look: Look,
     preset: Option<String>,
     find_music: bool,
@@ -22,8 +25,11 @@ pub(super) struct Brief {
 impl Default for Brief {
     fn default() -> Self {
         Self {
+            mobile: false,
+            explicit_format: false,
             target: 1_200_000,
             shot: 8000,
+            other_timing: (30_000, 2000),
             look: Look::Travel,
             preset: None,
             find_music: false,
@@ -39,6 +45,25 @@ fn length(ms: Ms) -> String {
     }
 }
 impl Brief {
+    pub(super) fn follow_aspect(&mut self, aspect: Aspect) {
+        if !self.explicit_format {
+            self.set_mobile(aspect == Aspect::Portrait);
+        }
+    }
+
+    fn choose_mobile(&mut self, mobile: bool) {
+        self.explicit_format = true;
+        self.set_mobile(mobile);
+    }
+
+    fn set_mobile(&mut self, mobile: bool) {
+        if self.mobile != mobile {
+            self.mobile = mobile;
+            std::mem::swap(&mut self.target, &mut self.other_timing.0);
+            std::mem::swap(&mut self.shot, &mut self.other_timing.1);
+        }
+    }
+
     fn prompt(&self, project: &Path, p: &Project) -> String {
         let goal = self.target;
         let project = serde_json::json!(project.to_string_lossy());
@@ -57,10 +82,19 @@ impl Brief {
         } else {
             ""
         };
-        let mut message = translated!(
-            "Bruk Fjordcut MCP på {project}. Lag en redigerbar reisevlogg til YouTube på {duration} (target_ms={goal}, shot_ms={shot}, {grade}). {palette} Velg en sterk åpning, varier tempoet og avslutt rolig. Start med get_project(limit=0), scan_footage og scan_status(overview=true, wait_ms=20000). Se nærmere på utvalgte motiver. Gi kapitlene navn med sections[].label i assemble_vlog(dry_run=true, storyboard=8). Lagre en versjon med project_versions(action=save) før du erstatter et eksisterende videospor. Hvis verktøyet mangler, spør meg først. Bruk draft_id i originalprosjektet. Bruk bare kamera-LUT som passer kilden. Sjekk klippene med preview_timeline(review_from=0), følg next_offset og vis et bildeark før eksport. Avslutt etter grovklippen. Jeg gir tilbakemeldinger separat. Vent på godkjenning før eksport.",
-            "Use Fjordcut MCP on {project}. Cut a {duration} editable travel vlog for YouTube (target_ms={goal}, shot_ms={shot}, {grade}). {palette} Open with a strong hook, vary the pace and close on a quiet moment. Start with get_project(limit=0), scan_footage and scan_status(overview=true, wait_ms=20000). Inspect selected subjects. Name chapters with sections[].label in assemble_vlog(dry_run=true, storyboard=8). Use project_versions(action=save) before replacing existing video. If that tool is unavailable, ask me first. Apply the draft_id on the original project. Only use a camera LUT matching the source. Check shots with preview_timeline(review_from=0), follow next_offset and show a contact sheet. Stop after the rough cut. I will give feedback separately. Wait for approval before export."
-        );
+        let mut message = if self.mobile {
+            // Give the planner room to move cuts to the beat within each sample.
+            let interval = (shot * 2).max(250);
+            translated!(
+                "Bruk Fjordcut MCP på {project}. Lag en redigerbar film på {duration} i 9:16 for Instagram Reels, YouTube Shorts eller TikTok. Start med get_project(limit=0). Hvis tidslinjen har video og du har mappetilgang, lag en egen fil med create_project, from_project, revision og mobile=\"fill\". Jobb videre i kopien. Har du bare tilgang til den delte filmen, spør meg før du erstatter videosporet. Bruk scan_footage med interval_ms={interval} når det gir høyst 3600 bilder, og deretter scan_status(overview=true, wait_ms=20000). Se nærmere på motivene i originalbildene. Åpne med det sterkeste øyeblikket og varier klippene. Prøv assemble_vlog(mobile=\"fill\", target_ms={goal}, shot_ms={shot}, {grade}, dry_run=true, storyboard=8). {palette} Sjekk de stående utsnittene. Ved manuelle klippvalg uten rhythm eller sections kan du sette picks[].subject=[x,y] fra 0 til 1 målt fra øvre venstre hjørne av originalbildet. Bruk draft_id og bare ved behov replace_video=true. Ved rytmeklipp eller etterjustering bruker du edit_timeline med op=transform og subject per klipp. Følg motiver i bevegelse med track_subject(id, at_ms). Se originalbildet og gjenta med subject=[x,y] på en tydelig detalj. Bruk tracking_status(wait_ms=20000), prøv utkastet med preview_timeline og tracking_id og bruk apply_tracking på samme revisjon. Kontroller utsnitt og tekst flere steder med preview_timeline, særlig der sporingen er usikker. Vis et bildeark og vent på godkjenning før eksport.",
+                "Use Fjordcut MCP on {project}. Make an editable {duration} film in 9:16 for Instagram Reels, YouTube Shorts or TikTok. Start with get_project(limit=0). If the timeline contains video and you have folder access, create a separate file using create_project with from_project, revision and mobile=\"fill\". Work only in the copy. If limited to the shared movie, ask me before replacing existing video. Use scan_footage with interval_ms={interval} when that yields up to 3600 samples, then scan_status(overview=true, wait_ms=20000). Inspect the subjects in the original frames. Lead with the strongest moment and vary the cuts. Try assemble_vlog(mobile=\"fill\", target_ms={goal}, shot_ms={shot}, {grade}, dry_run=true, storyboard=8). {palette} Check the portrait crops. For manual shot selection without rhythm or sections, set picks[].subject=[x,y] from 0 to 1 from the top left of the original frame. Apply draft_id with replace_video=true only if needed. For beat cuts or fine tuning use edit_timeline with op=transform and subject per clip. Follow moving subjects with track_subject(id, at_ms). Inspect the original and repeat with subject=[x,y] on a distinctive detail. Use tracking_status(wait_ms=20000), preview_timeline with tracking_id, then apply_tracking on the same revision. Check framing and text at multiple times with preview_timeline, especially where tracking is uncertain. Show a contact sheet and wait for approval before export."
+            )
+        } else {
+            translated!(
+                "Bruk Fjordcut MCP på {project}. Lag en redigerbar reisevlogg til YouTube på {duration} (target_ms={goal}, shot_ms={shot}, {grade}). {palette} Velg en sterk åpning, varier tempoet og avslutt rolig. Start med get_project(limit=0), scan_footage og scan_status(overview=true, wait_ms=20000). Se nærmere på utvalgte motiver. Gi kapitlene navn med sections[].label i assemble_vlog(dry_run=true, storyboard=8). Lagre en versjon med project_versions(action=save) før du erstatter et eksisterende videospor. Hvis verktøyet mangler, spør meg først. Bruk draft_id i originalprosjektet. Bruk bare kamera-LUT som passer kilden. Sjekk klippene med preview_timeline(review_from=0), følg next_offset og vis et bildeark før eksport. Avslutt etter grovklippen. Jeg gir tilbakemeldinger separat. Vent på godkjenning før eksport.",
+                "Use Fjordcut MCP on {project}. Cut a {duration} editable travel vlog for YouTube (target_ms={goal}, shot_ms={shot}, {grade}). {palette} Open with a strong hook, vary the pace and close on a quiet moment. Start with get_project(limit=0), scan_footage and scan_status(overview=true, wait_ms=20000). Inspect selected subjects. Name chapters with sections[].label in assemble_vlog(dry_run=true, storyboard=8). Use project_versions(action=save) before replacing existing video. If that tool is unavailable, ask me first. Apply the draft_id on the original project. Only use a camera LUT matching the source. Check shots with preview_timeline(review_from=0), follow next_offset and show a contact sheet. Stop after the rough cut. I will give feedback separately. Wait for approval before export."
+            )
+        };
         let mut songs: Vec<_> = p
             .sounds
             .iter()
@@ -207,6 +241,21 @@ impl Editor {
 
     pub(super) fn edit_brief(&mut self, ui: &mut Ui, ctx: &Context, project: &Path) {
         let brief = &mut self.brief;
+        ui.add_space(5.);
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            for (mobile, label) in [
+                (
+                    false,
+                    tr("Reisevlogg  ·  YouTube", "Travel vlog  ·  YouTube"),
+                ),
+                (true, "9:16  ·  Reels, Shorts, TikTok"),
+            ] {
+                if ui.selectable_label(brief.mobile == mobile, label).clicked() {
+                    brief.choose_mobile(mobile);
+                }
+            }
+        });
         let available = self
             .p
             .media
@@ -233,12 +282,6 @@ impl Editor {
         {
             brief.preset = None;
         }
-        ui.add_space(5.);
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("Reisevlogg", "Travel vlog")).strong());
-            ui.label(RichText::new("·   YouTube").color(SUB));
-        });
         ui.columns(3, |cols| {
             cols[0].label(
                 RichText::new(tr("Varighet", "Duration"))
@@ -265,6 +308,7 @@ impl Editor {
                     .color(SUB),
             );
             let pace = [
+                (2000, tr("Svært rask", "Very fast")),
                 (4000, tr("Rask", "Fast")),
                 (8000, tr("Variert", "Varied")),
                 (12000, tr("Rolig", "Relaxed")),
@@ -466,5 +510,59 @@ mod tests {
         ] {
             assert!(message.contains(expected));
         }
+    }
+
+    #[test]
+    fn mobile_brief_follows_format_and_undo_until_an_explicit_choice() {
+        let mut brief = Brief::default();
+        brief.follow_aspect(Aspect::Portrait);
+        assert!(brief.mobile);
+        assert_eq!(brief.target, 30_000);
+        brief.follow_aspect(Aspect::Square);
+        assert!(!brief.mobile);
+        brief.follow_aspect(Aspect::Portrait);
+        assert!(brief.mobile);
+        brief.choose_mobile(false);
+        brief.follow_aspect(Aspect::Landscape);
+        brief.follow_aspect(Aspect::Portrait);
+        assert!(!brief.mobile);
+        assert_eq!(brief.target, 1_200_000);
+        brief.choose_mobile(true);
+        brief.follow_aspect(Aspect::Landscape);
+        assert!(brief.mobile);
+    }
+
+    #[test]
+    fn mobile_brief_checks_the_crop_and_keeps_separate_timing() {
+        let mut brief = Brief::default();
+        let project = Project::new("Fjord");
+        brief.choose_mobile(true);
+        let message = brief.prompt(Path::new("Fjord.fjord"), &project);
+        for expected in [
+            "9:16",
+            "TikTok",
+            "target_ms=30000",
+            "shot_ms=2000",
+            "interval_ms=4000",
+            "from_project",
+            "mobile=\"fill\"",
+            "dry_run=true",
+            "storyboard=8",
+            "picks[].subject",
+            "op=transform",
+            "preview_timeline",
+        ] {
+            assert!(message.contains(expected), "{expected}");
+        }
+        brief.target = 15_000;
+        brief.choose_mobile(false);
+        assert_eq!((brief.target, brief.shot), (1_200_000, 8000));
+        assert!(
+            !brief
+                .prompt(Path::new("Fjord.fjord"), &project)
+                .contains("mobile=")
+        );
+        brief.choose_mobile(true);
+        assert_eq!((brief.target, brief.shot), (15_000, 2000));
     }
 }

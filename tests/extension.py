@@ -92,11 +92,19 @@ def check_extension(exe, root, folder, client, env):
             wrong = dict(movie, project_ref="another-movie", limit=0)
             assert claude.request("tools/call", dict(name="get_project", arguments=wrong))["isError"]
             result = claude.call("edit_timeline", **movie, revision=2, edits=[
-                dict(op="append", media=1), dict(op="format", name="From Claude")])
+                dict(op="append", media=1), dict(op="format", name="From Claude", mobile="fill"),
+                dict(op="transform", id=2, subject=[0.08, 0.12])])
             assert result["revision"] == 3
             wait("history")
             after = claude.call("get_project", **movie, limit=0)
             assert after["revision"] == 5 and after["clip_count"] == 1
+            edited = claude.call("get_project", **movie)["project"]
+            assert edited["aspect"] == "portrait" and edited["clips"][0]["pan_x"] == -1
+            assert "create_project" not in claude.tools and "export_video" not in claude.tools
+            assert {"track_subject", "tracking_status", "cancel_tracking", "apply_tracking"} <= set(claude.tools)
+            args = dict(movie, revision=5, id=2, at_ms=600)
+            assert claude.call("track_subject", **args)["status"] == "select_subject"
+            pending_track = claude.call("track_subject", **args, subject=[0.16, 0.24])["tracking_id"]
             claude.call("preview_timeline", **movie, times_ms=[0])
             pending = background(claude, **movie, editor_only=True)
             assert claude.request("ping", {}) == {}
@@ -104,6 +112,8 @@ def check_extension(exe, root, folder, client, env):
             wait("stopped")
             reply = json.loads(claude.proc.stdout.readline())
             assert reply["id"] == pending and reply["result"]["isError"]
+            assert claude.request("tools/call", dict(name="tracking_status",
+                arguments=dict(share_id=movie["share_id"], tracking_id=pending_track)))["isError"]
             for name in ["get_shared_project", "get_project", "undo_redo"]:
                 args = {} if name == "get_shared_project" else dict(movie)
                 if name == "undo_redo":
@@ -114,6 +124,8 @@ def check_extension(exe, root, folder, client, env):
             next_share = claude.call("get_shared_project")
             assert next_share["share_id"] != movie["share_id"]
             share_id = next_share["share_id"]
+            assert claude.request("tools/call", dict(name="apply_tracking", arguments=dict(
+                project=selected, share_id=share_id, revision=5, tracking_id=pending_track)))["isError"]
             scan = claude.call("scan_footage", project=selected, revision=5,
                                share_id=share_id, vision=False)
             page = dict(scan_id=scan["scan_id"], offset=0, share_id=share_id)
@@ -144,6 +156,13 @@ def check_extension(exe, root, folder, client, env):
             for revision in [9, 10]:
                 claude.call("undo_redo", **movie, revision=revision)
             assert claude.call("get_project", **last, limit=0)["media_count"] == 1
+            job = claude.call("track_subject", **movie, revision=11, id=2, subject=[0.16, 0.24])
+            token = dict(share_id=movie["share_id"], tracking_id=job["tracking_id"])
+            assert claude.call("tracking_status", **token, wait_ms=10000)["status"] == "complete"
+            saved = claude.call("apply_tracking", **token, project=selected, revision=11)
+            assert saved["revision"] == 12
+            assert claude.call("get_project", **last)["project"]["clips"][0]["tracking_points"] >= 2
+            claude.call("undo_redo", **movie, revision=12)
             (folder/"home").touch()
             wait("returned")
             assert claude.request("tools/call", dict(name="get_project", arguments=last))["isError"]
@@ -156,7 +175,7 @@ def check_extension(exe, root, folder, client, env):
     if claude.node:
         check_host_streams(claude.node, claude.server, state)
     after = client.call("get_project", project=relative, limit=0)
-    assert after["revision"] == 11 and after["clip_count"] == 1
-    client.call("undo_redo", project=relative, revision=11)
+    assert after["revision"] == 13 and after["clip_count"] == 1
+    client.call("undo_redo", project=relative, revision=13)
     assert client.call("get_project", project=relative, limit=0)["clip_count"] == 0
     print("Pass: ChatGPT setup, Claude install detection, sharing, edit, preview, revoke, folder sync, music opt-in, undo and Home.", flush=True)

@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from workflow import Client, decode
+from fixtures import moving
 
 # The base H.264 and HEVC MP4 cases, including UHD, live in workflow.py.
 FORMATS = [
@@ -114,6 +115,295 @@ def layouts(client, root, folder):
     assert "720x720" in info and "59.94 fps" in info and "Audio: aac" in info,info
     assert min(picture.stdout[2::3])>125,"fill should cover black bars with blue"
     print("  Pass 720x720, 59.94 fps, fill, zoom, WebM + AVI + MOV",flush=True)
+
+
+def mobile(client, root, folder):
+    # The red box is at the far left of sky.mov, outside a centred 9:16 crop.
+    source = str(folder / "Fjell og sjø.fjord")
+    client.call("create_project", project=source, fps_milli=25000)
+    client.call("import_media", project=source, revision=1, paths=["sky.mov", "music.wav"])
+    client.call("edit_timeline", project=source, revision=2, edits=[
+        dict(op="append", media=1, out_ms=1000), dict(op="add_sound", media=2, at_ms=0)])
+    original = (root / source).read_bytes()
+    phone = str(folder / "Mobil 9x16.fjord")
+    client.call("create_project", project=phone, from_project=source, revision=3, mobile="fill")
+    before = client.call("get_project", project=phone)["project"]
+    assert before["aspect"] == "portrait" and before["clips"][0]["fill"]
+
+    def image(tool, **arguments):
+        result = client.request("tools/call", dict(name=tool, arguments=arguments))
+        assert not result["isError"], result["content"][0]
+        path = root / folder / "preview.jpg"
+        path.write_bytes(b64decode(next(p["data"] for p in result["content"] if p["type"] == "image")))
+        return json.loads(result["content"][0]["text"]), path
+
+    def pixels(path):
+        return decode(path, "-an", "-vf", "scale=90:160", "-pix_fmt", "rgb24", "-f", "rawvideo")
+
+    def corner(raw, frame=0):
+        offset = 3 * (90 * (160 * frame + 12) + 12)
+        return tuple(raw[offset:offset+3])
+
+    for framing in ["fit", "fill"]:
+        _, path = image("preview_timeline", project=source, times_ms=[120], mobile=framing)
+        preview = pixels(path)
+        assert "540x960" in preview.stderr.decode()
+        rgb = corner(preview.stdout)
+        assert (max(rgb) < 16 if framing == "fit" else rgb[2] > 120), rgb
+
+    def render(project, revision, filename, **args):
+        output = folder / filename
+        job = client.call("export_video", project=project, revision=revision, output=str(output),
+                          resolution="full_hd", codec="h264", quality="youtube", **args)
+        result = wait(client, job["job_id"])
+        assert result["status"] == "complete" and result["file"]["frames"] == 25, result
+        video = pixels(root / output)
+        header = video.stderr.decode().split("Stream mapping:")[0]
+        assert all(s in header for s in ("1080x1920", "25 fps", "h264", "Audio: aac")), header
+        audio = decode(root / output, "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le")
+        samples = memoryview(audio.stdout).cast("h")
+        assert 47000 < len(samples) < 51000 and max(samples) > 500
+        return video.stdout
+
+    direct = render(source, 3, "Mobil direkte.mp4", mobile="fill")
+    assert corner(direct)[2] > 120
+    scan = client.call("scan_footage", project=phone, revision=1, interval_ms=1000, vision=False)
+    sid = scan["scan_id"]
+    assert client.call("scan_status", scan_id=sid, wait_ms=20000)["status"] == "complete"
+    draft, sheet = image("assemble_vlog", project=phone, revision=1, scan_id=sid, target_ms=1000,
+                         picks=[dict(sample_id=1, duration_ms=480, subject=[0.08, 0.12]), 2],
+                         mobile="fill", dry_run=True, storyboard=2)
+    assert draft["aspect"] == "portrait" and draft["would_replace"] == 1
+    board = pixels(sheet).stdout
+    assert corner(board)[0] > 180 and corner(board)[2] < 60
+    assert client.call("get_project", project=phone)["project"] == before
+    cut = client.call("assemble_vlog", project=phone, revision=1, draft_id=draft["draft_id"], replace_video=True)
+    clips = client.call("get_project", project=phone)["project"]["clips"]
+    assert clips[0]["pan_x"] == -1 and clips[1]["pan_x"] == 0
+    _, path = image("preview_timeline", project=phone, times_ms=[120])
+    assert corner(pixels(path).stdout)[0] > 180
+    final = render(phone, cut["revision"], "Utsnitt sjø.mp4")
+    assert corner(final, 3)[0] > 180 and corner(final, 17)[2] > 120
+    undo = client.call("undo_redo", project=phone, revision=cut["revision"])
+    assert client.call("get_project", project=phone)["project"] == before
+    assert undo["can_redo"] and (root / source).read_bytes() == original
+
+    # A second pass can reframe an existing edit. With 3x zoom the red box
+    # reaches the centre only if the crop is correct on both axes.
+    adjusted = client.call("edit_timeline", project=phone, revision=undo["revision"], edits=[
+        dict(op="transform", id=before["clips"][0]["id"], zoom=3, subject=[0.08, 0.12])])
+    _, path = image("preview_timeline", project=phone, times_ms=[120])
+    # An already composed portrait project keeps its crop under either preset.
+    rendered = render(phone, adjusted["revision"], "Motiv.mp4", mobile="fit")
+    center = 3 * (90 * 80 + 45)
+    for raw in [pixels(path).stdout, rendered]:
+        assert raw[center] > 180 and raw[center + 2] < 60
+    audio_only = folder / "Lyd.wav"
+    invalid = client.request("tools/call", dict(name="export_video", arguments=dict(
+        project=phone, revision=adjusted["revision"], mobile="fill", output=str(audio_only),
+        codec="wav", resolution="full_hd")))
+    assert invalid["isError"] and not (root / audio_only).exists()
+    assert (root / source).read_bytes() == original
+    print("  Pass mobile export, 9:16 preview, off-centre subject, audio, editable draft and undo", flush=True)
+
+
+def tracking(c, root, folder):
+    movie = folder / moving(root / folder)
+    project = str(folder / "Følg motivet.fjord")
+    c.call("create_project", project=project, aspect="portrait", fps_milli=25000)
+    c.call("import_media", project=project, revision=1, paths=[str(movie)])
+    c.call("edit_timeline", project=project, revision=2, edits=[
+        dict(op="append", media=1), dict(op="transform", id=2, zoom=1.7)])
+    before = c.call("get_project", project=project)["project"]
+    args = dict(project=project, revision=3, id=2, at_ms=1000)
+    point = [0.5, 230/360]
+
+    def reject(tool, **kwargs):
+        assert c.request("tools/call", dict(name=tool, arguments=kwargs))["isError"], tool
+
+    reject("track_subject", **args, subject=[1.5, 0])
+    reject("track_subject", **dict(args, at_ms=4000))
+    source = c.request("tools/call", dict(name="track_subject", arguments=args))
+    assert not source["isError"] and source["content"][1]["type"] == "image"
+    assert json.loads(source["content"][0]["text"])["source_ms"] == 1000
+    # Keep the same visible revision and clip ID while replacing the file
+    # behind the inspected frame. New coordinates require a fresh inspection.
+    other = str(folder / "Annen film.fjord")
+    c.call("create_project", project=other, from_project=project, revision=3)
+    for path in (root / movie, root / project):
+        # Inspecting another shot must not forget the first selection.
+        c.call("track_subject", project=other, revision=1, id=2, at_ms=2000)
+        replacement = path.with_name("new-" + path.name)
+        replacement.write_bytes(path.read_bytes())
+        replacement.replace(path)
+        reject("track_subject", **args, subject=point)
+        # An agent may inspect several frames before picking one. Seeing
+        # the new shot at 2000 ms must not validate old points at 1000 ms.
+        assert c.call("track_subject", **dict(args, at_ms=2000))["status"] == "select_subject"
+        reject("track_subject", **args, subject=point)
+        assert c.call("get_project", project=project)["project"] == before
+        assert c.call("track_subject", **args)["status"] == "select_subject"
+    # Comparing another frame of the same recording keeps the first usable.
+    assert c.call("track_subject", **dict(args, at_ms=2000))["status"] == "select_subject"
+    cancelled = c.call("track_subject", **args, subject=point)["tracking_id"]
+    assert c.call("cancel_tracking", tracking_id=cancelled, wait_ms=20000)["status"] == "cancelled"
+    reject("apply_tracking", project=project, revision=3, tracking_id=cancelled)
+    job = c.call("track_subject", **args, subject=point)["tracking_id"]
+    status = c.call("tracking_status", tracking_id=job, wait_ms=20000)
+    # Fifty regular samples plus both off-grid clip boundaries.
+    assert status["status"] == "complete" and status["samples"] == 52, status
+    assert status["missed_samples"] == 0 and status["tracking_points"] > 3, status
+    assert c.call("get_project", project=project)["project"] == before
+    def pixels(path):
+        return decode(path, "-an", "-vf", "scale=90:160", "-pix_fmt", "rgb24",
+                      "-fps_mode", "passthrough", "-f", "rawvideo")
+
+    def centered(data, frame):
+        # The subject travels left-to-right and back, changing height too.
+        # A static crop or a stale seek loses it on both sides of the seed.
+        start = frame * 90 * 160 * 3
+        image = data[start:start+90*160*3]
+        marks = [i//3 for i in range(0, len(image), 3)
+                 if image[i] > 165 and image[i+1] < 85 and image[i+2] < 85]
+        assert len(marks) > 500, (frame, len(marks))
+        x = sum(p % 90 for p in marks)/len(marks)
+        y = sum(p // 90 for p in marks)/len(marks)
+        assert abs(x-48) < 6 and abs(y-84) < 6, (frame, x, y)
+
+    def previews(times, **draft):
+        result = c.request("tools/call", dict(name="preview_timeline",
+            arguments=dict(project=project, times_ms=times, **draft)))
+        assert not result["isError"], result["content"][0]
+        images = [p for p in result["content"] if p["type"] == "image"]
+        assert len(images) == len(times)
+        for p in images:
+            path = root / folder / "tracked.jpg"
+            path.write_bytes(b64decode(p["data"]))
+            centered(pixels(path).stdout, 0)
+
+    previews([0, 2000, 3960], tracking_id=job)
+    assert c.call("get_project", project=project)["project"] == before
+    saved = c.call("apply_tracking", project=project, revision=3, tracking_id=job)
+    assert saved["duration_ms"] == 4000 and saved["revision"] == 4 and saved["changed"]
+    reject("apply_tracking", project=project, revision=4, tracking_id=job)
+    tracked = c.call("get_project", project=project)["project"]
+    clip, = tracked["clips"]
+    assert clip["fill"] and clip["zoom"] == 1.7 and clip["tracking_points"] == status["tracking_points"]
+    assert c.call("get_project", project=project, ids=[2])["items"][0]["clip"] == {
+        k: v for k, v in clip.items() if k not in ("duration_ms", "at_ms")}
+
+    reject("preview_timeline", project=project, tracking_id=job, times_ms=[0])
+    previews([2000, 0, 3000, 1000, 3960])
+    output = folder / "Sporing.mp4"
+    export = c.call("export_video", project=project, revision=4, output=str(output),
+                    resolution="full_hd", codec="h264", quality="youtube")
+    result = wait(c, export["job_id"])
+    assert result["status"] == "complete" and result["file"]["frames"] == 100, result
+    video = pixels(root / output)
+    assert "1080x1920" in video.stderr.decode() and len(video.stdout) == 100 * 90 * 160 * 3
+    for index in range(100):
+        centered(video.stdout, index)
+    audio = decode(root / output, "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le")
+    samples = memoryview(audio.stdout).cast("h")
+    assert 191000 <= len(samples) <= 194000 and max(samples) > 500
+    c.call("undo_redo", project=project, revision=4)
+    assert c.call("get_project", project=project)["project"] == before
+    c.call("undo_redo", project=project, revision=5, redo=True)
+    assert c.call("get_project", project=project)["project"] == tracked
+    # An identical result must not invite the agent to undo a previous edit.
+    again = c.call("track_subject", **dict(args, revision=6), subject=point)["tracking_id"]
+    assert c.call("tracking_status", tracking_id=again, wait_ms=20000)["status"] == "complete"
+    unchanged = (root / project).read_bytes()
+    repeated = c.call("apply_tracking", project=project, revision=6, tracking_id=again)
+    assert not repeated["changed"] and repeated["revision"] == 6
+    assert (root / project).read_bytes() == unchanged
+    c.call("edit_timeline", project=project, revision=6, edits=[
+        dict(op="trim", id=2, in_ms=400, out_ms=3600), dict(op="transform", id=2, speed=2)])
+    previews([0, 200, 800, 1320])
+    c.call("edit_timeline", project=project, revision=7, edits=[dict(op="transform", id=2, stop_tracking=True)])
+    assert "tracking_points" not in c.call("get_project", project=project)["project"]["clips"][0]
+    # Source 1000 ms is now at (1000 - 400) / 2 on the trimmed timeline.
+    stale = c.call("track_subject", **dict(args, revision=8, at_ms=300), subject=point)["tracking_id"]
+    result = c.call("tracking_status", tracking_id=stale, wait_ms=20000)
+    assert result["status"] == "complete", result
+    path = root / movie
+    old = path.stat()
+    os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns + 2_000_000_000))
+    reject("preview_timeline", project=project, tracking_id=stale, times_ms=[0])
+    reject("apply_tracking", project=project, revision=8, tracking_id=stale)
+    assert c.call("get_project", project=project)["revision"] == 8
+    print("  Pass subject tracking, seeks, 100 portrait frames, audio, undo, retiming and stop", flush=True)
+
+
+def tracking_edges(c, root, folder):
+    movie = folder / "Edges.mp4"
+    subprocess.run([os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-v", "error",
+        "-f", "lavfi", "-i", "color=blue:s=352x198:r=50:d=1",
+        "-f", "lavfi", "-i", "color=red:s=12x16:r=50:d=1,drawbox=x=0:y=0:w=2:h=16:c=white:t=fill",
+        "-filter_complex", "overlay=x=72+4*t*50:y=42", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        root / movie], check=True, timeout=30)
+    project = str(folder / "Kanter.fjord")
+    c.call("create_project", project=project, aspect="portrait", fps_milli=50000)
+    c.call("import_media", project=project, revision=1, paths=[str(movie)])
+    c.call("edit_timeline", project=project, revision=2, edits=[
+        dict(op="append", media=1), dict(op="transform", id=2, speed=.25, zoom=6)])
+
+    def follow(rev, seed, end):
+        point = [(78+4*(seed//20))/352, 50/198]
+        token = c.call("track_subject", project=project, revision=rev, id=2,
+                       at_ms=4*seed, subject=point)["tracking_id"]
+        state = c.call("tracking_status", tracking_id=token, wait_ms=20000)
+        assert state["status"] == "complete" and state["missed_samples"] == 0, state
+        result = c.request("tools/call", dict(name="preview_timeline", arguments=dict(
+            project=project, times_ms=[0, 4*seed, 4*end-20], tracking_id=token)))
+        images = [p for p in result["content"] if p["type"] == "image"]
+        assert len(images) == 3, result["content"][0]
+        for i, image in enumerate(images):
+            path = root / folder / "edge.jpg"
+            path.write_bytes(b64decode(image["data"]))
+            raw = decode(path, "-vf", "scale=90:160", "-pix_fmt", "rgb24", "-f", "rawvideo").stdout
+            middle = 3 * (80 * 90 + 45)
+            assert raw[middle] > 165 and raw[middle+2] < 90, (seed, i, raw[middle:middle+3])
+        return token
+
+    # An 80 ms grid around 700 ms misses the subject at the first picture
+    # and the last. In a very short shot the grid would sample just the seed.
+    follow(3, 700, 1000)
+    c.call("edit_timeline", project=project, revision=3, edits=[dict(op="trim", id=2, out_ms=120)])
+    token = follow(4, 60, 120)
+    c.call("apply_tracking", project=project, revision=4, tracking_id=token)
+
+    # At 1.2x the crop is pinned at the top. Pan by half the remaining
+    # control range. The subject should move up 8 pixels at 160px height.
+    def height(path, frame=0):
+        raw = decode(path, "-vf", "scale=90:160", "-pix_fmt", "rgb24",
+                     "-fps_mode", "passthrough", "-f", "rawvideo").stdout
+        start = frame * 90 * 160 * 3
+        image = raw[start:start+90*160*3]
+        red = [i//270 for i in range(0, len(image), 3)
+               if image[i] > 165 and image[i+1] < 85 and image[i+2] < 85]
+        assert len(red) > 50, (frame, len(red))
+        return sum(red)/len(red)
+
+    def offset(revision, pan):
+        c.call("edit_timeline", project=project, revision=revision, edits=[
+            dict(op="transform", id=2, zoom=1.2, pan_y=pan)])
+        preview = c.request("tools/call", dict(name="preview_timeline", arguments=dict(
+            project=project, times_ms=[240])))
+        path = root / folder / "offset.jpg"
+        image, = [p for p in preview["content"] if p["type"] == "image"]
+        path.write_bytes(b64decode(image["data"]))
+        return height(path)
+
+    before = offset(5, 0)
+    after = offset(6, .5)
+    assert abs(before-48) < 2 and abs(after-40) < 2, (before, after)
+    output = folder / "offset.mp4"
+    job = c.call("export_video", project=project, revision=7, output=str(output),
+                 resolution="sd", codec="h264")
+    assert wait(c, job["job_id"])["status"] == "complete"
+    assert abs(height(root / output, 12) - after) < 1.5
+    print("  Pass tracking both edges at 6x zoom, quarter speed, a 120 ms shot and pan at the boundary", flush=True)
 
 
 def frame_pattern(movie, fps):
@@ -319,7 +609,8 @@ def camera_rates(client,root,folder):
 def retimed_cut(c,root,folder):
     movie=folder/"sixty.mp4"
     subprocess.run([os.environ.get("FFMPEG","ffmpeg"),"-nostdin","-v","error","-f","lavfi",
-                    "-i","color=c=red:s=192x108:r=60:d=1","-c:v","libx264","-pix_fmt","yuv420p",
+                    "-i","color=c=red:s=192x108:r=60:d=1,drawbox=c=lime:t=fill:enable='eq(n,10)'",
+                    "-c:v","libx264","-pix_fmt","yuv420p",
                     root/movie],check=True,timeout=30)
     project=str(folder/"retime.fjord")
     c.call("create_project",project=project,fps_milli=30000)
@@ -336,6 +627,16 @@ def retimed_cut(c,root,folder):
         assert row["source_ms"]==frame["source_ms"]==166,(row,frame)
     check(2)
     right=change(3,dict(op="split",at_ms=333))["created_ids_by_edit"][0]
+    # The precise cut at 166.5 ms is stored with a rounded in mark of 167.
+    # Sample the same red picture as get_project at 166, before green frame 10.
+    original=c.request("tools/call",dict(name="track_subject",arguments=dict(
+        project=project,revision=4,id=right,at_ms=333)))
+    assert not original["isError"], original["content"][0]
+    assert json.loads(original["content"][0]["text"])["source_ms"]==166
+    image=root/folder/"cut.jpg"
+    image.write_bytes(b64decode(original["content"][1]["data"]))
+    rgb=decode(image,"-vf","scale=16:8","-pix_fmt","rgb24","-f","rawvideo").stdout
+    assert rgb[216]>165 and rgb[217]<90, rgb[216:219]
     change(4,dict(op="grade",id=right,saturation=0))
     output=folder/"retimed.mp4"
     job=c.call("export_video",project=project,revision=5,output=str(output),
@@ -616,6 +917,9 @@ def run(executable,root,project):
         assert not (root/output/"cancel.webm").exists()
         assert not list(Path(dest).glob(".fjordcut-*"))
         layouts(c,root,output)
+        mobile(c,root,output)
+        tracking(c,root,output)
+        tracking_edges(c,root,output)
         camera_rates(c,root,output)
         retimed_cut(c,root,output)
         tiny_section(c,root,output)

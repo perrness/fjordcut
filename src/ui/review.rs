@@ -386,7 +386,10 @@ impl Editor {
                 self.review.pending = Some(key);
                 self.review.poster = None;
                 self.review.loading = true;
-                self.review.request = self.workers.review_frame(&self.p, time.at_ms);
+                self.review.request = self
+                    .workers
+                    .frames
+                    .request(self.p.clone().into(), time.at_ms);
             }
             if let Some(tex) = &self.review.poster {
                 let size = tex.size_vec2();

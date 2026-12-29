@@ -198,6 +198,7 @@ fn parse_probe(data: &Value, still: bool) -> Result<(Value, Ms)> {
 pub(super) struct Reader {
     child: Child,
     log: File,
+    filter_file: Option<tempfile::NamedTempFile>,
 }
 
 impl Reader {
@@ -255,8 +256,28 @@ impl Reader {
             cmd.arg("-ss").arg(format!("{seek_us}us"));
         }
         input(&mut cmd, file);
-        cmd.args(args).args(["-threads", "1", "pipe:1"]);
-        Self::spawn(&mut cmd)
+        // A long subject track can exceed the Windows command-line limit.
+        // Give FFmpeg just a generated relative name in the scene directory.
+        let mut filter_file = None;
+        if let Some(folder) = root
+            && let Some(i) = args
+                .windows(2)
+                .position(|a| a[0] == "-vf" && a[1].len() > 16_000)
+        {
+            let mut file = tempfile::NamedTempFile::new_in(folder)?;
+            file.write_all(args[i + 1].as_bytes())?;
+            cmd.args(&args[..i])
+                .arg("-/filter:v")
+                .arg(file.path().file_name().unwrap())
+                .args(&args[i + 2..]);
+            filter_file = Some(file);
+        } else {
+            cmd.args(args);
+        }
+        cmd.args(["-threads", "1", "pipe:1"]);
+        let mut reader = Self::spawn(&mut cmd)?;
+        reader.filter_file = filter_file;
+        Ok(reader)
     }
 
     fn spawn(cmd: &mut Command) -> Result<Self> {
@@ -265,7 +286,11 @@ impl Reader {
             .stdout(Stdio::piped())
             .stderr(log.try_clone()?)
             .spawn()?;
-        Ok(Self { child, log })
+        Ok(Self {
+            child,
+            log,
+            filter_file: None,
+        })
     }
 
     pub fn read(&mut self, buffer: &mut [u8]) -> Result<usize> {
@@ -340,6 +365,54 @@ impl Drop for Reader {
 pub(crate) struct Sampler {
     source: Media,
     width: u32,
+}
+
+// Stream one range through one decoder. Starting a new FFmpeg for each
+// thumbnail would make a short handheld shot take hundreds of processes.
+pub(crate) fn tracking_frames(
+    m: &Media,
+    start: Ms,
+    step: Ms,
+    count: Ms,
+    size: u32,
+    progress: &Progress,
+    mut consume: impl FnMut(image::RgbImage) -> Result<()>,
+) -> Result<()> {
+    progress.check()?;
+    let longest = m.width.max(m.height).max(1);
+    let scale = |n: u32| ((n * size + longest / 2) / longest).max(1);
+    let (w, h) = (scale(m.width), scale(m.height));
+    let (seek, filter) = video::timing(m, start * 1000, 1., 1000, step);
+    let filter = format!("{filter},scale={w}:{h}:flags=bilinear+accurate_rnd+full_chroma_int");
+    Reader::start_with_progress(
+        &m.path,
+        m.kind,
+        seek,
+        None,
+        &[
+            "-map",
+            "0:V:0",
+            "-frames:v",
+            &count.to_string(),
+            "-vf",
+            &filter,
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+        ],
+        Some(progress),
+        None,
+    )?
+    .consume(progress, |mut pipe| {
+        for _ in 0..count {
+            progress.check()?;
+            let mut image = image::RgbImage::new(w, h);
+            pipe.read_exact(image.as_mut())?;
+            consume(image)?;
+        }
+        Ok(())
+    })
 }
 
 impl Sampler {

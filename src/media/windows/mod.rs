@@ -26,8 +26,8 @@ use windows_sys::Win32::System::Power::{
 };
 
 pub(crate) use audio::{Mixer, read_audio};
-pub(crate) use decoder::Sampler;
 pub use decoder::thumbnail;
+pub(crate) use decoder::{Sampler, tracking_frames};
 pub(super) use decoder::{audio_profile, probe as native_probe};
 pub(super) use export::{publish, render};
 pub(crate) use video::Pictures;
@@ -55,6 +55,8 @@ impl Drop for Activity {
 struct Shot {
     #[serde(flatten)]
     clip: Clip,
+    #[serde(default)]
+    motion: Vec<[f64; 3]>,
     at_ms: Ms,
     duration_ms: Ms,
     cube: Option<usize>,

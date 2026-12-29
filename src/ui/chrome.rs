@@ -1,6 +1,6 @@
 use super::{Dialog, Editor, Job, Status, platform, style::*};
 use crate::language::tr;
-use crate::model::{self, Aspect, Codec, FPS, Quality, Resolution};
+use crate::model::{self, Codec, FPS, Quality, Resolution};
 use eframe::egui::*;
 use egui_phosphor::regular as i;
 use std::time::Duration;
@@ -604,34 +604,9 @@ impl Editor {
                 Color32::WHITE,
             );
         }
-        let meta = if let Some(ms) = self.trim_source {
-            format!("{}  ·  {}", tr("Kilde", "Source"), precise(ms))
-        } else {
-            format!(
-                "{}  ·  {} fps",
-                aspect.label(),
-                model::fps_label(self.p.fps_milli)
-            )
-        };
-        let meta_rect = inside(top, 10., 4., 124., 32.);
-        if hit(ui, "format", meta_rect)
-            .on_hover_text(tr(
-                "Bildeformat og bildefrekvens",
-                "Aspect ratio and frame rate",
-            ))
-            .clicked()
-        {
-            self.show_dialog(Dialog::Project);
-        }
-        text(
-            ui,
-            meta_rect.left_center() + vec2(7., 0.),
-            Align2::LEFT_CENTER,
-            meta,
-            body(13.),
-            SOFT,
-        );
         let small = top.width() < 467.;
+        let space = top.width() - if small { 155. } else { 252. };
+        self.framing_bar(ui, top, space);
         let review = inside(
             top,
             top.width() - if small { 155. } else { 252. },
@@ -744,10 +719,10 @@ impl Editor {
         ) {
             self.focus_viewer = !self.focus_viewer;
         }
-        if self.bypass && top.width() > 619. {
+        if self.bypass && space > 382. {
             text(
                 ui,
-                top.center() - vec2(25., 0.),
+                top.left_center() + vec2((space + 290.) * 0.5, 0.),
                 Align2::CENTER_CENTER,
                 "Original",
                 bold(12.),
@@ -755,26 +730,34 @@ impl Editor {
             );
         }
         if self.shown {
+            // Mark the canvas even where black bars meet the dark viewer.
+            ui.painter()
+                .rect_stroke(surface, 0, Stroke::new(1., BORDER), StrokeKind::Outside);
+            let at = self.head.min((self.p.duration() - 1).max(0));
             let selected = self.p.overlays.iter_mut().find(|o| {
-                Some(o.id) == self.selected
-                    && self.head >= o.at_ms
-                    && self.head < o.at_ms + o.duration_ms
+                Some(o.id) == self.selected && at >= o.at_ms && at < o.at_ms + o.duration_ms
             });
             let resp = ui
                 .interact(surface, ui.id().with("surface"), Sense::click_and_drag())
-                .on_hover_cursor(if selected.is_some() {
+                .on_hover_cursor(if selected.is_some() || self.trim_source.is_none() {
                     CursorIcon::Move
                 } else {
                     CursorIcon::PointingHand
                 });
-            if resp.dragged()
-                && let Some(o) = selected
+            if resp.dragged_by(PointerButton::Primary)
+                || resp.drag_stopped_by(PointerButton::Primary)
             {
-                let delta = resp.drag_delta() / surface.size();
-                o.x = (o.x + delta.x as f64).clamp(0., 1.);
-                o.y = (o.y + delta.y as f64).clamp(0., 1.);
-                self.pause();
-                self.change(true);
+                if let Some(o) = selected {
+                    if resp.dragged() {
+                        let delta = resp.drag_delta() / surface.size();
+                        o.x = (o.x + delta.x as f64).clamp(0., 1.);
+                        o.y = (o.y + delta.y as f64).clamp(0., 1.);
+                        self.pause();
+                        self.change(true);
+                    }
+                } else if self.trim_source.is_none() {
+                    self.drag_clip(&resp, surface);
+                }
             } else if (resp.secondary_clicked()
                 || (resp.clicked() && ui.input(|i| i.modifiers.command)))
                 && let Some(position) = resp.interact_pointer_pos()
@@ -1067,6 +1050,7 @@ impl Editor {
             Dialog::Catalog => tr("Finn musikk  ·  Free To Use", "Find music  ·  Free To Use"),
             Dialog::Export => tr("Eksporter film", "Export movie"),
             Dialog::Subtitles => tr("Lag undertekster", "Generate subtitles"),
+            Dialog::Tracking => tr("Følg motiv", "Track subject"),
             Dialog::Help => tr("Fjordcut-håndbok", "Fjordcut manual"),
             Dialog::Updates => tr("Oppdateringer", "Updates"),
             Dialog::Versions => tr("Arbeidsversjoner", "Project versions"),
@@ -1089,6 +1073,8 @@ impl Editor {
             .show(ctx, |ui| {
                 ui.set_width(if matches!(dialog, Dialog::Help | Dialog::Catalog) {
                     754.
+                } else if dialog == Dialog::Tracking {
+                    600.
                 } else if matches!(
                     dialog,
                     Dialog::Feedback | Dialog::Connect | Dialog::Subtitles
@@ -1134,6 +1120,7 @@ impl Editor {
                     Dialog::Connect => self.connect_modal(ui, ctx),
                     Dialog::Export => self.export_modal(ui),
                     Dialog::Subtitles => self.subtitles_modal(ui),
+                    Dialog::Tracking => self.tracking_modal(ui),
                     Dialog::Conflict => self.conflict_modal(ui),
                     Dialog::Close => self.close_modal(ui),
                 }
@@ -1283,16 +1270,15 @@ impl Editor {
         ui.label(tr("Bildeformat", "Aspect ratio"));
         let mut changed = false;
         ui.horizontal(|ui| {
-            for (aspect, label) in [
-                (Aspect::Landscape, tr("16:9  Bred", "16:9  Wide")),
-                (Aspect::Portrait, tr("9:16  Stående", "9:16  Portrait")),
-                (Aspect::Square, tr("1:1  Kvadrat", "1:1  Square")),
-            ] {
+            for (aspect, label) in super::framing::aspects() {
                 changed |= ui
                     .selectable_value(&mut self.p.aspect, aspect, label)
                     .changed();
             }
         });
+        if changed {
+            self.mobile.active = false;
+        }
         ui.horizontal(|ui| {
             ui.label(tr("Bilder per sekund", "Frames per second"));
             ComboBox::from_id_salt("fps")
@@ -1375,12 +1361,115 @@ impl Editor {
             return;
         }
         ui.label(format!(
-            "{}   ·   {} fps   ·   {}",
+            "{}   ·   {} fps",
             precise(self.p.duration()),
             model::fps_label(self.p.fps_milli),
-            self.p.aspect.label()
         ));
+        ui.horizontal(|ui| {
+            let w = ui.available_width();
+            for (mobile, width, symbol, label) in [
+                (
+                    false,
+                    144.,
+                    i::FILM_STRIP,
+                    format!("{}  {}", tr("Prosjekt", "Project"), self.p.aspect.label()),
+                ),
+                (
+                    true,
+                    w - 144. - ui.spacing().item_spacing.x,
+                    i::DEVICE_MOBILE,
+                    tr(
+                        "Mobil 9:16  ·  Reels, Shorts, TikTok",
+                        "Mobile 9:16  ·  Reels, Shorts, TikTok",
+                    )
+                    .to_owned(),
+                ),
+            ] {
+                let rect = ui.allocate_space(vec2(width, 33.)).1;
+                if action(
+                    ui,
+                    rect,
+                    symbol,
+                    &label,
+                    if mobile == self.mobile.active {
+                        Btn::Active
+                    } else {
+                        Btn::Soft
+                    },
+                )
+                .clicked()
+                {
+                    self.mobile.active = mobile;
+                }
+            }
+        });
         ui.add_space(5.);
+        let (resolution, codec, container, quality) = if self.mobile.active {
+            self.mobile_options(ui);
+            (Resolution::FullHd, Codec::H264, "mp4", Quality::Youtube)
+        } else {
+            self.custom_export_options(ui);
+            (
+                self.resolution,
+                self.codec,
+                self.container,
+                self.export_quality,
+            )
+        };
+        if let Some(credits) = self.p.music_credits(codec) {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr(
+                        "Husk kreditering i beskrivelsen",
+                        "Credit music in the description",
+                    ))
+                    .color(ACCENT),
+                );
+                if ui
+                    .button(tr("Kopier kreditering", "Copy credits"))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(credits);
+                }
+            });
+        }
+        ui.add_space(9.);
+        if btn(
+            ui,
+            i::EXPORT,
+            tr("Velg fil og eksporter", "Choose file and export"),
+            if self.p.clips.is_empty() {
+                Btn::Disabled
+            } else {
+                Btn::Primary
+            },
+        ) {
+            self.perform(|s| {
+                s.save()?;
+                let suffix = if s.mobile.active && s.p.aspect != model::Aspect::Portrait {
+                    " 9x16"
+                } else {
+                    ""
+                };
+                let name = format!("{}{suffix}.{container}", s.p.name.replace('/', "-"));
+                if let Some(path) = platform::panel("export", s.folder(), &name)?
+                    .into_iter()
+                    .next()
+                {
+                    let mut snapshot = s.p.clone();
+                    if s.mobile.active {
+                        snapshot.set_mobile(s.mobile.framing);
+                    }
+                    let job = Job::start(snapshot, resolution, codec, quality, path)?;
+                    s.remind_credits = job.music_credits.is_some();
+                    s.render = Some(job);
+                }
+                Ok(())
+            });
+        }
+    }
+
+    fn custom_export_options(&mut self, ui: &mut Ui) {
         let available = ui.available_width();
         ui.strong(tr("Filformat", "File format"));
         let label = |c: Codec, ext: &str| format!("{}    ·    {}", ext.to_uppercase(), c.label());
@@ -1538,48 +1627,5 @@ impl Editor {
             ),
         };
         ui.label(RichText::new(note).color(SUB));
-        if let Some(credits) = self.p.music_credits(self.codec) {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(tr(
-                        "Husk kreditering i beskrivelsen",
-                        "Credit music in the description",
-                    ))
-                    .color(ACCENT),
-                );
-                if ui
-                    .button(tr("Kopier kreditering", "Copy credits"))
-                    .clicked()
-                {
-                    ui.ctx().copy_text(credits);
-                }
-            });
-        }
-        ui.add_space(9.);
-        if btn(
-            ui,
-            i::EXPORT,
-            tr("Velg fil og eksporter", "Choose file and export"),
-            if self.p.clips.is_empty() {
-                Btn::Disabled
-            } else {
-                Btn::Primary
-            },
-        ) {
-            self.perform(|s| {
-                s.save()?;
-                let name = format!("{}.{}", s.p.name.replace('/', "-"), s.container);
-                if let Some(path) = platform::panel("export", s.folder(), &name)?
-                    .into_iter()
-                    .next()
-                {
-                    let job =
-                        Job::start(s.p.clone(), s.resolution, s.codec, s.export_quality, path)?;
-                    s.remind_credits = job.music_credits.is_some();
-                    s.render = Some(job);
-                }
-                Ok(())
-            });
-        }
     }
 }

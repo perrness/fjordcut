@@ -2245,7 +2245,7 @@ impl Editor {
                 assert!(self.dirty);
                 let target = self.review.target.clone();
                 if self.test.mode.ends_with("copy") {
-                    self.create_at(&folder.join("Recovery.fjord"), true)
+                    self.create_at(&folder.join("Recovery.fjord"), Some(self.p.clone()))
                         .unwrap();
                 } else {
                     self.reload_conflict().unwrap();

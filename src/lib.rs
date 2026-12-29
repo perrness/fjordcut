@@ -18,5 +18,6 @@ mod relink;
 pub mod scopes;
 mod speech;
 pub mod store;
+mod tracking;
 pub mod ui;
 pub mod versions;

@@ -50,6 +50,14 @@ Koble til via MCP og åpne mappen i en ny lokal økt. **Koble fra** lar skillen 
 - Serveren kjører lokalt over stdio. Whisper Turbo behandler tale på Macen. KI-klienten kan dele tekst, filnavn, metadata, stillbilder og eventuelle lydutdrag med sin leverandør. Bruk en avgrenset prosjektmappe. Kun prosjekt- og mediefiler du har rett til å dele bør ligge der.
 - Filstier til verktøyene er relative til den valgte roten. Absolutte stier, foreldrekataloger og filsymlenker avvises. Prosjektet lagrer absolutte stier lokalt. Det er ingen full sikkerhetssandkasse rundt et lokalt program, så bruk betrodde prosjektmapper. Midlertidig konverterte medier lagres i appens lokale hurtigbuffer.
 
+## Lag en Reel, TikTok eller YouTube Short
+
+> Lag en stående film på 30 sekunder. Åpne med stupet, klipp til rytmen og hold personen i bildet helt til hun treffer vannet. Vis meg utsnittene før eksport.
+
+Velg **9:16 · Reels, Shorts, TikTok** under klippeoppdraget. Agenten kan se på originalbildene, prøve et stående utsnitt per klipp og vise den redigerte filmen som et bildeark. Har motivet flyttet seg, kan agenten dele klippet og velge et nytt utsnitt for den neste delen.
+
+En agent med mappetilgang kan lage en egen mobilkopi. I Claude Desktop kan du selv velge **Lag mobilkopi** over spilleren og dele den nye filmen. Hvis du bare trenger en stående fil, velger du **Mobil 9:16** ved eksport.
+
 ## Klipp til en låt
 
 > Finn stemningsfull musikk som passer opptakene. Start rolig, bygg opp mot utsikten og bruk flere låter hvis én er for kort. Legg musikken inn i prosjektet, klipp til takten og gi meg krediteringen til beskrivelsen.
@@ -159,7 +167,7 @@ Save comments with **⌘Enter**. Use **⇧R** to run the open threads together. 
 
 The editor reuses the MCP feedback and timeline code. It sends up to 20 open threads per request with the latest message, up to two preceding messages, timing, pin coordinates, relevant clip settings and title text. The optional sheet contains small, numbered stills with rings around pins. It requires all media under the selected folder. The checkbox resets for each new run. No audio or full video is attached. Usage counts against your client account. Cancelling cannot recall a request already sent.
 
-The response can set trim limits, clip speed, zoom, pan, level, fades, primary color controls and overlay settings on the referenced items. A multi-clip range allows color changes to those shots. Relative adjustments such as saturation_delta are added to each shot’s own grade and stop at the slider limits. A plain field such as saturation sets the same absolute value across the range. Detached requests allow replies only. Use a regular connected session for a new assembly, exports or other tools. A partial response, invalid edit or changed project prevents the whole round from being saved. Replies and successful edits share a single undo step.
+The response can set trim limits, clip speed, fill (the strings "true" or "false"), zoom, pan, level, fades, primary color controls and overlay settings on the referenced items. A multi-clip range allows color changes to those shots. Relative adjustments such as saturation_delta are added to each shot’s own grade and stop at the slider limits. A plain field such as saturation sets the same absolute value across the range. Detached requests allow replies only. Use a regular connected session for a new assembly, exports or other tools. A partial response, invalid edit or changed project prevents the whole round from being saved. Replies and successful edits share a single undo step.
 
 ### A small-context editing session
 
@@ -187,7 +195,7 @@ The response can set trim limits, clip speed, zoom, pan, level, fades, primary c
 }
 ~~~
 
-4. Review the chapter lengths, would_replace and storyboard. Before replacing an existing edit, call project_versions with {"project":"Reise.fjord","revision":3,"action":"save","name":"Before rough cut"}. This preserves the working revision and draft. The storyboard uses the original scan frames. A dry run saves no edits. To keep an alternate project, call create_project with project set to a new filename, from_project set to Reise.fjord and revision set to the current revision of Reise.fjord. The copy shares the original media and starts its own undo history.
+4. Review the chapter lengths, would_replace and storyboard. Before replacing an existing edit, call project_versions with {"project":"Reise.fjord","revision":3,"action":"save","name":"Before rough cut"}. This preserves the working revision and draft. This storyboard uses the original scan frames. A dry run saves no edits. To keep an alternate project, call create_project with project set to a new filename, from_project set to Reise.fjord and revision set to the current revision of Reise.fjord. The copy shares the original media and starts its own undo history.
 5. Apply the most recent draft on the scanned project in the same session. Use the returned draft_id. Include replace_video=true only for an authorized replacement of a populated main track. Existing sounds, titles, layers and markers keep their times. Only the main track is replaced. Check whether they still fit.
 
 ~~~json
@@ -201,12 +209,62 @@ The response can set trim limits, clip speed, zoom, pan, level, fades, primary c
 {"project":"Reise.fjord","revision":4,"output":"Reise-4K.mp4","resolution":"uhd","codec":"h264","quality":"youtube"}
 ~~~
 
+### Frame a Reel, TikTok or YouTube Short
+
+For a quick preview call `preview_timeline` with `mobile="fill"` to crop wide shots to 9:16 or `mobile="fit"` to allow black bars. The same argument on `export_video` renders a local file without editing the project. For the mobile preset use `resolution="full_hd"`, `codec="h264"`, `quality="youtube"` and a new .mp4 filename. This produces 1080 × 1920 at the project frame rate. Omit `mobile` for audio-only output.
+
+For an editable version, create a copy first. Use the source revision and a fresh path. Run scans and music analysis on the copy. In desktop mode the user can create and share the copy in Fjordcut. With permission to convert the current project, a single `edit_timeline` batch can start with `{"op":"format","mobile":"fill"}`. Omit `aspect` when setting `mobile`.
+
+~~~json
+{"name":"create_project","arguments":{"project":"Reel.fjord","from_project":"Reise.fjord","revision":3,"mobile":"fill"}}
+~~~
+
+Converting a wide or square movie changes the main clips' fit setting and keeps zoom, pan, timing and audio. Fill also resizes centered, full-frame video layers within the layer width limit. Check titles, subtitles and picture-in-picture positions. An existing portrait project keeps each clip's framing, including deliberate black bars.
+
+For a new cut, pass `mobile` to `assemble_vlog`. It applies to all new shots, including on an existing portrait timeline. For short edits consider a finer scan interval, for example 2000 ms, within the 3600-sample limit. Inspect the original images with `scan_status`. Use real sample IDs and durations from that scan in place of this example.
+
+~~~json
+{"name":"assemble_vlog","arguments":{"project":"Reel.fjord","revision":1,"scan_id":1,"target_ms":4000,"mobile":"fill","picks":[{"sample_id":4,"duration_ms":2000,"subject":[0.22,0.5]},7],"dry_run":true,"storyboard":2}}
+~~~
+
+With `mobile` or a `subject` pick, the storyboard shows the rendered shot centers with sample IDs and timeline times. Review the crops, then apply the draft with `draft_id` and, for an authorized replacement, `replace_video=true`. The aspect and new shots share one undo step. When using `rhythm` or `sections`, omit `picks` and adjust framing after assembly with the resulting clip IDs.
+
+~~~json
+{"name":"edit_timeline","arguments":{"project":"Reel.fjord","revision":2,"edits":[{"op":"transform","id":12,"subject":[0.78,0.45],"zoom":1.2},{"op":"transform","id":13,"fill":false,"zoom":1}]}}
+~~~
+
+`subject=[x,y]` measures a point in the upright original frame from the top left, with both coordinates in 0–1. It sets Fill and centers the point as far as the source edges allow using the current or supplied zoom. Omit `pan_x`, `pan_y` and `fill=false` on that transform. This sets a fixed crop for the clip and removes any active track. Get approval before exporting.
+
+### Follow a moving subject
+
+Use `track_subject` on a main video clip after assembling the cut. Set the desired aspect ratio first. A wide shot cropped to 9:16 has room to follow a person horizontally. For movement on both axes, increase zoom enough to crop both axes. Tracking leaves the project aspect, zoom, speed, cuts, overlays and audio unchanged.
+
+1. Find a frame where the intended subject is clearly visible. Use the clip ID and an absolute timeline time within the clip. Omit `subject` to inspect the upright original, including areas outside the current crop. Choose a distinctive detail such as a jacket pocket. The tool does not identify people.
+2. Repeat the same call with `subject=[x,y]` in normalized original coordinates from the top left. You can inspect several frames. Use the exact `at_ms` of the frame you chose. Replacing the recording or project invalidates the earlier images, so inspect that frame again. Analysis runs locally forward and backward from the selected frame and includes both clip edges. One draft is kept per session. Starting another track replaces a completed draft.
+3. Poll until `status` is `complete`, `cancelled` or `failed`. Inspect `missed_samples`, `first_missed_at_ms` (timeline) and `first_missed_source_ms` (original). Preview the draft with `preview_timeline` and `tracking_id` before saving. The tracker interpolates short gaps up to 1.2 seconds between matches and holds the nearest reliable position during longer losses. Similar subjects, occlusion, fast movements or a change of scene can lead to drift, even when no misses are reported. Try a clearer frame or detail if needed.
+4. Apply the completed draft on the same recording and revision. Check the beginning, middle, end and any uncertain parts with `preview_timeline`. If the crop follows the wrong subject, undo only when `changed=true`, then retry. Use the new revision before tracking the next shot.
+
+Example calls for a clip spanning 0–4000 ms follow. Use the returned IDs and revisions. Desktop clients also pass the current `share_id` on every call.
+
+```json
+{"name":"track_subject","arguments":{"project":"Reel.fjord","revision":3,"id":12,"at_ms":1400}}
+{"name":"track_subject","arguments":{"project":"Reel.fjord","revision":3,"id":12,"at_ms":1400,"subject":[0.73,0.42]}}
+{"name":"tracking_status","arguments":{"tracking_id":7,"wait_ms":20000}}
+{"name":"preview_timeline","arguments":{"project":"Reel.fjord","tracking_id":7,"times_ms":[0,1400,2800,3960]}}
+{"name":"apply_tracking","arguments":{"project":"Reel.fjord","revision":3,"tracking_id":7}}
+{"name":"preview_timeline","arguments":{"project":"Reel.fjord","times_ms":[0,1400,2800,3960]}}
+```
+
+Applying sets Fill and starts with zero pan offset. `get_project` reports `tracking_points` on tracked clips. The saved .fjord contains the motion in source coordinates, so changing speed, trimming, splitting and switching aspect preserve the path. Extending the clip past the analyzed range holds the nearest endpoint. Track again to include new footage.
+
+While tracking, `op=transform` with `pan_x` or `pan_y` offsets the movement. Use `stop_tracking=true` to restore fixed pan. A static `subject` or `fill=false` also removes the track. If the motion or framing changes, applying it adds one undo step. Otherwise the revision and history stay unchanged.
+
 ### Reading and writing
 
 | Tool | Arguments and behavior |
 | --- | --- |
 | list_files | One folder of projects, media and subfolders. Zero-based offset, default limit 200, maximum 500. |
-| create_project | New .fjord file. Optional name, aspect and fps_milli. Use from_project with revision to copy a project. |
+| create_project | New .fjord file. Optional name, aspect and fps_milli. Use from_project with revision to copy a project. Add mobile=fill or fit for a 9:16 copy. |
 | get_project | Current project. Compact above 24 items. Use limit=0 for a summary including music_catalog and any current music_credits, track=clips/sounds/overlays/markers with offset and limit for pages of up to 250, at_ms for active IDs, ids for 1–12 full items or preset for one grade. Use compact=false alone for all settings. |
 | get_feedback | Page by status open, answered or done. Default 12, maximum 30. Use editor_only=true for open editor requests and wait_ms up to 45000 to wait for one. Use id for one thread and optionally frame=true. |
 | import_media | Up to 200 explicit paths, or video files directly in folder in filename order. Folders support offset and limit. Existing paths reuse IDs. Use list_library for IDs after large imports. |
@@ -227,10 +285,14 @@ The response can set trim limits, clip speed, zoom, pan, level, fades, primary c
 | scan_footage | One background scan of ordered media_ids or all videos. Default interval_ms is at least 15000. Set 250–86400000 for custom spacing, up to 3600 samples. Set vision=false to skip subject labels. Starting a scan replaces the last completed scan and draft. |
 | scan_status | Use scan_id. Optional wait_ms up to 20000. overview=true spreads selections across the zero-based range [offset,end). Use subjects for matches to any of the reported tags. Use offset without overview or subjects for consecutive samples. Limit 1–20. images=false returns text. details=true adds exact source windows and scores. |
 | cancel_scan | Stop a scan by scan_id. Scans and drafts live in the current server session. |
-| assemble_vlog | Create an editable cut of target_ms in one undo step. Use dry_run=true to plan first. Use storyboard for 1–20 sampled frames in order. details=true adds every shot. Apply with project, revision and draft_id plus optional replace_video. |
-| preview_timeline | Render the edited timeline. Omit times_ms for a sheet of up to eight images. Use bypass_grade to compare. Use review_from for paged quality checks. |
+| track_subject | Use project, revision, main clip id and optional timeline at_ms (default clip start). Omit subject to see the original, or set subject=[x,y] to start an unsaved track. |
+| tracking_status | Use tracking_id and optional wait_ms up to 20000. Returns progress or sample and miss counts. |
+| cancel_tracking | Stop a running track by tracking_id with optional wait_ms. Leaves the project unchanged. |
+| apply_tracking | Use project, revision and tracking_id. Only changed=true adds an undo step. With changed=false the revision stays the same. Do not undo an unchanged result. |
+| assemble_vlog | Create an editable cut of target_ms in one undo step. Use dry_run=true to plan first. Use storyboard for 1–20 frames in order. With mobile or picks[].subject these show edited shots. details=true adds every shot. Apply with project, revision and draft_id plus optional replace_video. |
+| preview_timeline | Render the edited timeline. Optional tracking_id previews a completed tracking draft without saving. Optional mobile=fill or fit previews a 9:16 export. Omit times_ms for a sheet of up to eight images. Use bypass_grade to compare. Use review_from for paged quality checks. |
 | audition | Optional song, from_ms and length_ms up to 5000. Read-only. Returns peak and RMS levels and optionally audio=true. |
-| export_video | Start one render of a fixed project revision. Output stays on disk. The video track determines the end. Returns music_credits and credit_reminder for included Free To Use tracks. |
+| export_video | Start one render of a fixed project revision. Optional mobile=fill or fit for 9:16 video. Output stays on disk. The video track determines the end. Returns music_credits and credit_reminder for included Free To Use tracks. |
 | export_status | Use job_id in the same session, with optional wait_ms up to 20000. On completion, show the user any credits and reminder from that render. A clean disconnect cancels unfinished work. |
 | cancel_export | Cancel a running job by job_id. Completed files remain intact. |
 

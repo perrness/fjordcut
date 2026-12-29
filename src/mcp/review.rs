@@ -23,6 +23,7 @@ const FIELDS: &[&str] = &[
     "fade_in_ms",
     "fade_out_ms",
     "speed",
+    "fill",
     "zoom",
     "pan_x",
     "pan_y",
@@ -155,7 +156,8 @@ fn context(p: &Project, n: &Note) -> Result<Value> {
         row["vignette"] = wire(&g.vignette)?;
     }
     let (vol, fade_in, fade_out) = if let Some(c) = p.clips.iter().find(|c| c.id == id) {
-        let duration = p.media(c.media)?.duration_ms;
+        let source = p.media(c.media)?;
+        let duration = source.duration_ms;
         let others = p
             .clips
             .iter()
@@ -168,9 +170,13 @@ fn context(p: &Project, n: &Note) -> Result<Value> {
         if window.end < duration * 1000 {
             row["max_out_ms"] = json!(c.out_ms.max(window.end / 1000));
         }
+        row["aspect"] = json!(p.aspect.label());
+        row["source_size"] = json!([source.width, source.height]);
+        row["fill"] = json!(c.fill);
         row["zoom"] = json!(c.zoom);
         row["pan_x"] = json!(c.pan_x);
         row["pan_y"] = json!(c.pan_y);
+        row["tracking_points"] = json!(c.tracking.len());
         (c.volume, c.fade_in_ms, c.fade_out_ms)
     } else if let Some(s) = p.sounds.iter().find(|s| s.id == id) {
         let others = p
@@ -281,6 +287,7 @@ pub(crate) fn prompt(rows: &[Value], frames: bool) -> String {
 Use short replies in {lang} (<300 chars) explaining the change. For detached, ambiguous, impossible or unrelated requests reply with a clarification and changes=[]. Output only changed fields. Encode numbers as strings. The text field replaces a title. Combine overlapping changes once. Edits target the marked item only.
 Use *_delta for relative color requests, e.g. saturation_delta "0.1" for a little more color. Each shot keeps its own starting grade. Use plain color fields only for explicit absolute targets. A range (last_item_id) permits only color changes to whole shots in the range. The settings shown are those of the first shot only. All other numbers are absolute.
 Video/sound: in_ms/out_ms are integer source limits. To hold a little longer add about 500 ms times speed (default 1) to out_ms without exceeding source_end_ms. When present, min_in_ms and max_out_ms give the closest usable edges across all uses of this source on this track, even across cutaways. The optional prev_in_ms/prev_out_ms and next_in_ms/next_out_ms are adjacent shots from this same source. Never introduce repeated source frames. Leave positive length and room for fades. For layers, titles or graphics change duration_ms instead. Sound and layers start at fixed times. Adjust from visible_ms and keep the new length within available_ms. For video layers keep in_ms + duration_ms within source_end_ms. If there is no room, ask for clarification with changes=[] instead of changing speed or another shot. Volume 0..1, nonnegative integer fades. Fit fades inside the movie. Title and graphic fade-outs end at the stored layer end. Fades on video affect picture and audio together. For audio requests on silent video (has_audio=false), ask the editor to mark the sound or music track and return changes=[]. Video speed 0.25..4, zoom 1..6, pan_x/pan_y -1..1. Video or layer: exposure -3..3, contrast 0..2.5, saturation 0..3, vignette 0..1, warmth/tint/shadows/highlights -1..1. Layer/title/graphic center x/y, width, opacity normalized. Only titles support text.
+For one main video clip, use fill "true" to crop to the project aspect or "false" to fit the source. In a cropped shot, pan_x -1 shows the left edge, +1 the right. pan_y -1 shows the top, +1 the bottom. With tracking_points > 0 the frame follows a subject, pan changes the offset throughout and Fit removes tracking. To start tracking, refer the editor to Track subject or the track_subject MCP tool with changes=[].
 Open feedback in timeline context:
 {}"#,
         json!(rows)
@@ -307,7 +314,7 @@ fn adjust(
     let op = match field {
         "in_ms" | "out_ms" if !layer => "trim",
         "fade_in_ms" | "fade_out_ms" | "volume" if !layer => "mix",
-        "speed" | "zoom" | "pan_x" | "pan_y" if track == Track::Video => "transform",
+        "speed" | "fill" | "zoom" | "pan_x" | "pan_y" if track == Track::Video => "transform",
         "text" if track == Track::Title => "overlay",
         "volume" if track == Track::Layer => "overlay",
         "duration_ms" | "width" | "opacity" | "x" | "y" | "fade_in_ms" | "fade_out_ms" if layer => {
@@ -348,6 +355,8 @@ fn adjust(
     };
     let value = if field == "text" {
         json!(value)
+    } else if field == "fill" {
+        json!(value.parse::<bool>().context(invalid())?)
     } else if field.ends_with("_ms") {
         let v = value.parse::<i64>().context(invalid())?;
         ensure!((0..=crate::model::DAY).contains(&v), invalid());
@@ -648,6 +657,32 @@ mod tests {
         assert_eq!(store.history(after.revision, false, |_| Ok(()))?.project, p);
         Ok(())
     }
+    #[test]
+    fn mobile_feedback_can_fill_and_move_only_the_marked_shot() -> Result<()> {
+        let mut p = project()?;
+        p.aspect = crate::model::Aspect::Portrait;
+        let id = p.comment(
+            Target::capture(&p, None, Some(500), None)?,
+            "Fyll bildet og vis venstre side",
+        )?;
+        let edit = |fill: &str| {
+            draft_json(&p, |rows, _, _| {
+                assert_eq!(rows[0]["aspect"], "9:16");
+                assert_eq!(rows[0]["source_size"], json!([3840, 2160]));
+                assert_eq!(rows[0]["fill"], false);
+                Ok(json!({"answers":[{"id":id,"reply":"Ferdig","changes":[
+                    {"field":"fill","value":fill},{"field":"pan_x","value":"-1"}
+                ]}]}))
+            })
+        };
+        assert!(edit("1").is_err());
+        let edited = edit("true")?;
+        assert!(edited.clips[0].fill);
+        assert_eq!(edited.clips[0].pan_x, -1.);
+        assert_eq!(edited.clips[1], p.clips[1]);
+        Ok(())
+    }
+
     #[test]
     fn bad_response_cannot_edit_other_items_or_commit_a_partial_round() -> Result<()> {
         let mut p = project()?;

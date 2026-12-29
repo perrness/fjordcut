@@ -19,6 +19,163 @@ fn media(name: &str, kind: Kind, duration_ms: Ms) -> Media {
 }
 
 #[test]
+fn tracking_is_source_anchored_and_older_projects_stay_static() -> Result<()> {
+    let mut p = Project::new("Tur");
+    let source = p.import(media("På tur.mov", Kind::Video, 5000));
+    p.append(source, 500, Some(4500))?;
+    let old = serde_json::to_string(&p)?;
+    assert!(!old.contains("tracking"));
+    let mut p: Project = serde_json::from_str(&old)?;
+    let c = &mut p.clips[0];
+    assert!(c.tracking.is_empty());
+    c.fill = true;
+    c.tracking = vec![TrackPoint(500, 0.2, 0.4), TrackPoint(4000, 0.8, 0.6)];
+    p.validate()?;
+    let tracked = serde_json::to_string(&p)?;
+    let mut copy: Project = serde_json::from_str(&tracked)?;
+    copy.split(2000)?;
+    assert_eq!(copy.clips.len(), 2);
+    assert!(copy.clips.iter().all(|c| c.tracking == p.clips[0].tracking));
+    copy.clips[1].speed = 2.;
+    copy.validate()?;
+    let m = copy.media(source)?.clone();
+    copy.clips[0].center_subject(&m, Aspect::Portrait, [0.7, 0.5])?;
+    assert!(copy.clips[0].tracking.is_empty());
+    for bad in [
+        TrackPoint(500, 0.5, 0.5),
+        TrackPoint(5000, 0.5, 0.5),
+        TrackPoint(3000, -0.1, 0.5),
+        TrackPoint(3000, 0.5, f64::NAN),
+    ] {
+        copy.clips[1].tracking[1] = bad;
+        assert!(copy.validate().is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn mobile_copy_reframes_wide_shots_without_changing_the_edit() -> Result<()> {
+    let mut original = Project::new("Fjell og sjø");
+    original.fps_milli = 29970;
+    let source = original.import(media("Kveld på fjorden.mov", Kind::Video, 4000));
+    original.append(source, 300, Some(1300))?;
+    original.append(source, 1600, Some(3100))?;
+    original.clips[0].pan_x = -0.4;
+    original.clips[1].zoom = 1.25;
+    original.clips[1].grade = Look::Nordic.grade();
+    original.clips[1].fill = true;
+    original.add_overlay(None, Some("Lofoten".into()), 500, 1000);
+    original.add_sound(source, 0, 0, None)?;
+
+    let mut phone = original.clone().into_mobile(MobileFraming::Fill);
+    assert_eq!(phone.aspect.size(1080), (1080, 1920));
+    assert_eq!(original.aspect, Aspect::Landscape);
+    assert!(!original.clips[0].fill);
+    let mut expected = original.clone();
+    expected.aspect = Aspect::Portrait;
+    expected.clips[0].fill = true;
+    assert_eq!(phone, expected);
+    let fitted = original.into_mobile(MobileFraming::Fit);
+    assert!(fitted.clips.iter().all(|clip| !clip.fill));
+
+    // A finished portrait edit can mix Fill and Fit. Export it as edited.
+    phone.clips[1].fill = false;
+    assert_eq!(phone.clone().into_mobile(MobileFraming::Fill), phone);
+    Ok(())
+}
+
+#[test]
+fn mobile_fill_keeps_cutaways_full_screen_and_insets_small() -> Result<()> {
+    let mut p = Project::new("B-roll");
+    let video = p.import(media("sea.mov", Kind::Video, 3000));
+    p.append(video, 0, None)?;
+    p.add_overlay(Some(video), None, 0, 500);
+    p.add_overlay(Some(video), None, 800, 500);
+    p.overlays[1].width = 0.34;
+    p.overlays[1].x = 0.7;
+    p.add_overlay(None, Some("Havet".into()), 0, 1000);
+    let phone = p.clone().into_mobile(MobileFraming::Fill);
+    assert!((phone.overlays[0].width - 256. / 81.).abs() < 1e-9);
+    assert_eq!(phone.overlays[1..], p.overlays[1..]);
+    assert_eq!(
+        p.clone().into_mobile(MobileFraming::Fit).overlays,
+        p.overlays
+    );
+    phone.validate()
+}
+
+#[test]
+fn dragging_the_picture_uses_visible_distance_and_stops_at_source_edges() -> Result<()> {
+    let mut p = Project::new("Drag");
+    let source = p.import(media("wide.mov", Kind::Video, 2000));
+    p.append(source, 0, None)?;
+    let m = p.media(source)?;
+    let mut clip = p.clips[0].clone();
+    clip.fill = true;
+    // The 16:9 image covers 256/81 portrait widths. Drag half a frame
+    // right to reveal the left of the source, with no vertical travel.
+    let [x, y] = clip.dragged_pan(m, Aspect::Portrait, 0, [0.5, 0.4]);
+    assert!((x + 81. / 175.).abs() < 1e-9);
+    assert_eq!(y, 0.);
+    assert_eq!(
+        clip.dragged_pan(m, Aspect::Portrait, 0, [-4., 0.]),
+        [1., 0.]
+    );
+    clip.zoom = 2.;
+    assert_eq!(
+        clip.dragged_pan(m, Aspect::Landscape, 0, [0.2, -0.25]),
+        [-0.4, 0.5]
+    );
+    clip.zoom = 1.;
+    clip.fill = false;
+    // A fitted clip can move into its black bars, following the pointer.
+    assert_eq!(
+        clip.dragged_pan(m, Aspect::Portrait, 0, [0.5, 0.6]),
+        [0., 1.]
+    );
+    assert_eq!(
+        clip.dragged_pan(m, Aspect::Landscape, 0, [1., 1.]),
+        [0., 0.]
+    );
+    Ok(())
+}
+
+#[test]
+fn dragging_a_tracked_picture_back_from_an_edge_moves_immediately() -> Result<()> {
+    let mut p = Project::new("Edge");
+    let source = p.import(media("wide.mov", Kind::Video, 4000));
+    p.append(source, 0, None)?;
+    let m = p.media(source)?;
+    let mut c = p.clips[0].clone();
+    c.fill = true;
+    c.zoom = 1.2;
+    c.tracking = vec![TrackPoint(0, 0.5, 50. / 198.), TrackPoint(3000, 0.5, 0.75)];
+    let drag = |c: &Clip, dy| c.dragged_pan(m, Aspect::Portrait, 0, [0., dy])[1];
+    // The visible crop is flush with the top edge. A drag farther out
+    // followed by a separate 4 px drag up in a 160 px viewer must move it.
+    c.pan_y = drag(&c, 0.05);
+    let back = drag(&c, -4. / 160.);
+    assert!((back - 0.25).abs() < 1e-9, "out {}, back {back}", c.pan_y);
+    assert_eq!(c.pan_y, 0.);
+
+    // An offset set earlier is hidden when the subject reaches the
+    // bottom edge. Drag down from that edge, keeping the other axis.
+    c.in_ms = 500;
+    c.speed = 2.;
+    c.pan_x = -0.3;
+    c.pan_y = 0.6;
+    let at = |local, delta| c.dragged_pan(m, Aspect::Portrait, local, delta);
+    assert_eq!(at(1250, [0.01, 0.])[1], 0.6);
+    assert_eq!(at(1250, [0., -0.05]), [-0.3, 0.6]);
+    let [x, y] = at(1250, [0., 0.025]);
+    assert_eq!(x, -0.3);
+    assert!((y + 0.25).abs() < 1e-9);
+    // Halfway between keys, the same gesture starts at an interior crop.
+    assert!((at(500, [0., 0.025])[1] - 0.35).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
 fn speed_aware_split_copies_grade_without_double_fades() -> Result<()> {
     let mut p = Project::new("Tur");
     let video = p.import(media("osmo.mov", Kind::Video, 8_000));

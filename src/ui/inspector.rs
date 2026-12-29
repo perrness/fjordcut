@@ -3,11 +3,16 @@ use crate::language::tr;
 use crate::{
     color::{Grade, Look},
     library::Category,
-    model::{Clip, DAY, Kind, Media, Ms, Overlay, Sound, TitleStyle},
+    model::{Aspect, Clip, DAY, Kind, Media, Ms, Overlay, Sound, TitleStyle},
 };
 use eframe::egui::{self, *};
 use egui_phosphor::regular as i;
 use std::ops::RangeInclusive;
+
+enum ClipAction {
+    Trim(bool),
+    Track,
+}
 
 pub(super) fn heading(ui: &mut Ui, label: &str) {
     let row = ui.allocate_space(vec2(ui.available_width(), 23.)).1;
@@ -337,10 +342,10 @@ impl Editor {
                 if let Some(index) = clip {
                     let mut c = self.p.clips[index].clone();
                     let m = self.p.media(c.media).unwrap().clone();
-                    let mut trim_at_head = None;
+                    let mut requested = None;
                     match self.tab {
                         Tab::Grade => self.grade_ui(ui, &mut c.grade, &m),
-                        Tab::Picture => trim_at_head = self.clip_ui(ui, &mut c, &m),
+                        Tab::Picture => requested = self.clip_ui(ui, &mut c, &m),
                         Tab::Audio => {
                             if m.has_audio {
                                 heading(ui, tr("Kameralyd", "Camera audio"));
@@ -359,7 +364,12 @@ impl Editor {
                             }
                         }
                     }
-                    if let Some(trim_start) = trim_at_head {
+                    // Opening the tracker can reload an external edit. Finish
+                    // reading the original clip before this can invalidate it.
+                    if let Some(ClipAction::Track) = requested {
+                        self.perform(|s| s.open_tracking(c.id));
+                        return;
+                    } else if let Some(ClipAction::Trim(trim_start)) = requested {
                         self.perform(|s| {
                             s.pause();
                             let pos = s.p.trim_video_at(s.head, trim_start)?;
@@ -608,10 +618,15 @@ impl Editor {
         slider(ui, tr("Vignett", "Vignette"), &mut g.vignette, 0.0..=1., 0.);
     }
 
-    fn clip_ui(&mut self, ui: &mut Ui, c: &mut Clip, m: &Media) -> Option<bool> {
+    fn clip_ui(&mut self, ui: &mut Ui, c: &mut Clip, m: &Media) -> Option<ClipAction> {
         let start = self.p.position(c.id).unwrap_or(0);
         let info = format!("{} × {}   ·   {:.2} fps", m.width, m.height, m.fps);
         ui.label(RichText::new(info).size(13.).color(SUB));
+        let mut follow = false;
+        if self.p.aspect == Aspect::Portrait {
+            follow = self.clip_framing(ui, c);
+            ui.separator();
+        }
         trim(ui, &mut c.in_ms, &mut c.out_ms, m.duration_ms);
         let source = self.p.source_cut(c, start, self.head);
         let mut trim_at_head = None;
@@ -639,12 +654,95 @@ impl Editor {
         if c.duration() < 1 {
             c.speed = 1.;
         }
-        ui.separator();
+        if self.p.aspect != Aspect::Portrait {
+            ui.separator();
+            follow = self.clip_framing(ui, c);
+        }
+        fades(ui, c.duration(), &mut c.fade_in_ms, &mut c.fade_out_ms);
+        if follow {
+            Some(ClipAction::Track)
+        } else {
+            trim_at_head.map(ClipAction::Trim)
+        }
+    }
+
+    fn clip_framing(&mut self, ui: &mut Ui, c: &mut Clip) -> bool {
         heading(ui, tr("Utsnitt", "Framing"));
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut c.fill, false, tr("Tilpass", "Fit"));
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(!c.fill, tr("Tilpass", "Fit"))
+                .on_hover_text(tr(
+                    "Vis hele bildet og stopp eventuell sporing.",
+                    "Fit the picture and stop any tracking.",
+                ))
+                .clicked()
+            {
+                c.set_fill(false);
+            }
             ui.selectable_value(&mut c.fill, true, tr("Fyll bildet", "Fill"));
+            if ui
+                .button(i::CROSSHAIR)
+                .on_hover_text(tr("Sentrer bildet", "Center picture"))
+                .clicked()
+            {
+                c.pan_x = 0.;
+                c.pan_y = 0.;
+            }
         });
+        let tracking = !c.tracking.is_empty();
+        let row = ui.allocate_space(vec2(ui.available_width(), 30.)).1;
+        let w = if tracking {
+            row.width() - 78.
+        } else {
+            row.width()
+        };
+        let follow = action(
+            ui,
+            inside(row, 0., 0., w, 30.),
+            i::SCAN,
+            if tracking {
+                tr("Bytt motiv …", "Change subject…")
+            } else {
+                tr("Følg motiv …", "Track subject…")
+            },
+            if tracking { Btn::Active } else { Btn::Soft },
+        );
+        #[cfg(feature = "ui-test")]
+        if let Some(test) = &mut self.framing_test {
+            test.follow = Some(follow.rect.center());
+            test.stop = tracking.then(|| inside(row, w + 5., 0., 73., 30.).center());
+        }
+        if tracking
+            && action(
+                ui,
+                inside(row, w + 5., 0., 73., 30.),
+                "",
+                tr("Stopp", "Stop"),
+                Btn::Soft,
+            )
+            .on_hover_text(tr(
+                "Stopp sporing og bruk et fast utsnitt",
+                "Stop tracking and use fixed framing",
+            ))
+            .clicked()
+        {
+            c.tracking.clear();
+        }
+        ui.label(
+            RichText::new(if !c.tracking.is_empty() {
+                tr(
+                    "Sporing på. Dra i spilleren for å justere plasseringen.",
+                    "Tracking on. Drag in the viewer to adjust the offset.",
+                )
+            } else {
+                tr(
+                    "Dra i spilleren for å flytte bildet.",
+                    "Drag in the viewer to move the picture.",
+                )
+            })
+            .size(12.5)
+            .color(SUB),
+        );
         slider(ui, "Zoom", &mut c.zoom, 1.0..=6., 1.);
         slider(
             ui,
@@ -654,8 +752,7 @@ impl Editor {
             0.,
         );
         slider(ui, tr("Loddrett", "Vertical"), &mut c.pan_y, -1.0..=1., 0.);
-        fades(ui, c.duration(), &mut c.fade_in_ms, &mut c.fade_out_ms);
-        trim_at_head
+        follow.clicked()
     }
 
     pub(super) fn update_sound(&mut self, index: usize, next: Sound) -> anyhow::Result<()> {
@@ -732,9 +829,7 @@ impl Editor {
             heading(ui, tr("Videolag", "Video layer"));
             ui.horizontal_wrapped(|ui| {
                 if ui.button(tr("Fyll bildet", "Fill frame")).clicked() {
-                    let (w, h) = self.p.aspect.size(1080);
-                    o.width = (m.width as f64 * h as f64 / (m.height.max(1) as f64 * w as f64))
-                        .clamp(1., 4.);
+                    o.width = self.p.aspect.fill_width(m).min(4.);
                     o.x = 0.5;
                     o.y = 0.5;
                 }

@@ -37,7 +37,7 @@ enum Output {
     Stats,
 }
 params!(Inspect { path:PathBuf, times_ms:Option<Vec<Ms>>,scopes:Option<bool>,waveform:Option<bool>,view:Option<Output>,tempo:Option<bool> });
-params!(Create { project:PathBuf, name:Option<String>, aspect:Option<Aspect>, fps_milli:Option<u32>,from_project:Option<PathBuf>,revision:Option<u64> });
+params!(Create { project:PathBuf, name:Option<String>, aspect:Option<Aspect>, fps_milli:Option<u32>,from_project:Option<PathBuf>,revision:Option<u64>,mobile:Option<MobileFraming> });
 #[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Track {
@@ -65,6 +65,8 @@ struct Assemble {
     target_ms: Option<Ms>,
     /// Approximate average duration for automatic chronological selection. Default 8000.
     shot_ms: Option<Ms>,
+    /// Compose a 9:16 edit. Fill crops the shots. Fit allows bars.
+    mobile: Option<MobileFraming>,
     /// Use analysis_id from analyze_music, or a fixed bpm and optional beat_offset_ms.
     rhythm: Option<Rhythm>,
     /// Optional ordered highlights chosen by the client. No duplicate sample IDs.
@@ -77,7 +79,7 @@ struct Assemble {
     prefer: Option<Vec<String>>,
     /// Full shot list in response. Otherwise return chapter summaries.
     details: Option<bool>,
-    /// Optional 1–20 original sample frames in edit order. Verify final result with preview_timeline.
+    /// Optional 1–20 frames in edit order. For mobile or subject picks, render the actual cut.
     storyboard: Option<usize>,
     /// True to replace a nonempty main track. Sounds and overlays stay at their times.
     replace_video: Option<bool>,
@@ -99,7 +101,7 @@ params!(DownloadMusic {
 });
 params!(Library { project:PathBuf, category:Option<Category>, sort:Option<Sort>, descending:Option<bool>, search:Option<String>,offset:Option<usize>,limit:Option<usize> });
 params!(Batch { project:PathBuf, revision:u64, edits:Vec<Edit> });
-params!(Preview { project:PathBuf, times_ms:Option<Vec<Ms>>, bypass_grade:Option<bool>,scopes:Option<bool>,view:Option<Output>,review_from:Option<usize> });
+params!(Preview { project:PathBuf, times_ms:Option<Vec<Ms>>, bypass_grade:Option<bool>,scopes:Option<bool>,view:Option<Output>,review_from:Option<usize>,mobile:Option<MobileFraming>,tracking_id:Option<u64> });
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum VersionAction {
@@ -115,7 +117,8 @@ params!(Export {
     output: PathBuf,
     resolution: Resolution,
     codec: Codec,
-    quality: Option<Quality>
+    quality: Option<Quality>,
+    mobile: Option<MobileFraming>
 });
 params!(Status { job_id: u64, wait_ms: Option<u32> });
 
@@ -198,7 +201,7 @@ pub(super) fn catalog() -> Vec<Value> {
         ),
         tool::<Create>(
             "create_project",
-            "New .fjord file. Defaults to landscape, 30000 fps_milli. Use from_project and revision to fork an existing edit.",
+            "New .fjord file. Defaults to landscape, 30000 fps_milli. Use from_project and revision to fork an existing edit. For a 9:16 copy use mobile=fill or fit instead of aspect. Existing portrait framing is preserved.",
             false,
         ),
         tool::<Get>(
@@ -243,17 +246,37 @@ pub(super) fn catalog() -> Vec<Value> {
         ),
         tool::<Assemble>(
             "assemble_vlog",
-            "Editable cut in one undo step. Supply scan_id and target_ms. Use rhythm.analysis_id for music-aware cuts. Ordered picks override automatic ranking and timing. Preview with dry_run, then reuse draft_id. Existing video requires replace_video.",
+            "Editable cut in one undo step. Supply scan_id and target_ms. Use rhythm.analysis_id for music-aware cuts. Ordered picks override automatic ranking and timing. For Reels, TikTok or Shorts use mobile=fill and optionally picks[].subject=[x,y] from the source. Preview with dry_run and storyboard, then reuse draft_id. Existing video requires replace_video.",
             false,
         ),
         tool::<Batch>(
             "edit_timeline",
-            "Commit an ordered batch as ONE undo step. Times in milliseconds. Use media IDs to add, timeline item IDs to modify. Actions are validated in order. Grade supports lift/gamma/gain/offset, RGB curves, hex palette, copy_from and presets. Read get_project on revision conflict.",
+            "Commit an ordered batch as ONE undo step. Times in milliseconds. Use media IDs to add, timeline item IDs to modify. Actions are validated in order. Convert an edit with op=format mobile=fill or fit. Centre a subject with op=transform subject=[x,y] in original frame coordinates (0..1 from top left). For motion use track_subject. During tracking pan adjusts the offset. stop_tracking=true, subject or fill=false removes the track. Grade supports lift/gamma/gain/offset, RGB curves, hex palette, copy_from and presets. Read get_project on revision conflict.",
+            false,
+        ),
+        tool::<super::tracking::Start>(
+            "track_subject",
+            "For a moving subject, inspect a main clip at timeline at_ms without subject to see the uncropped source. Repeat with subject=[x,y] (0..1 from top left) on a distinctive detail. Tracks in both directions without splitting or saving. One draft per session. Poll tracking_status.",
+            true,
+        ),
+        tool::<super::tracking::Status>(
+            "tracking_status",
+            "Poll tracking_id with wait_ms up to 20000. When complete, try preview_timeline with tracking_id, including first_missed_at_ms if present. Use apply_tracking on the original revision.",
+            true,
+        ),
+        tool::<super::tracking::Apply>(
+            "apply_tracking",
+            "Apply a completed track to the unchanged clip. Sets Fill, resets pan offsets, preserves zoom and aspect. Only changed=true adds an undo step. If changed=false the revision is unchanged. Do not undo it. Verify with preview_timeline. To stop, use edit_timeline op=transform stop_tracking=true.",
+            false,
+        ),
+        tool::<super::tracking::Status>(
+            "cancel_tracking",
+            "Stop an active tracking job without changing the project. Use tracking_id and optional wait_ms.",
             false,
         ),
         tool::<Preview>(
             "preview_timeline",
-            "Rendered timeline. Omit times_ms for a single overview sheet. Up to 8 frames, or 20 with view=sheet/stats. bypass_grade compares originals. scopes=true adds waveform, RGB parade, histogram and vectorscope to frames. Or review_from=0 checks up to 50 clip centers for exposure, repeats and short shots, returns six top flags. Continue at next_offset. Add view=sheet for flagged images.",
+            "Rendered timeline. Set tracking_id to preview a completed subject track before applying it. Optional mobile=fill or fit previews a 9:16 export. Omit times_ms for a single overview sheet. Up to 8 frames, or 20 with view=sheet/stats. bypass_grade compares originals. scopes=true adds waveform, RGB parade, histogram and vectorscope to frames. Or review_from=0 checks up to 50 clip centers for exposure, repeats and short shots, returns six top flags. Continue at next_offset. Add view=sheet for flagged images.",
             true,
         ),
         tool::<super::audition::Args>(
@@ -293,7 +316,7 @@ pub(super) fn catalog() -> Vec<Value> {
         ),
         tool::<Export>(
             "export_video",
-            "Start a local render to a NEW file. sd=480p, hd=720p, full_hd=1080p, qhd=1440p, uhd=2160p. h264/hevc10: MP4/MOV/MKV. prores422/prores_hq: MOV. vp9: WebM/MKV. av1: MP4/MKV/WebM. mpeg4: AVI. gif: animated GIF without sound. wav/mp3/flac/aac: audio only, use .m4a for AAC. Quality defaults to balanced. youtube requires h264 MP4. Poll export_status before disconnecting.",
+            "Start a local render to a NEW file. sd=480p, hd=720p, full_hd=1080p, qhd=1440p, uhd=2160p. h264/hevc10: MP4/MOV/MKV. prores422/prores_hq: MOV. vp9: WebM/MKV. av1: MP4/MKV/WebM. mpeg4: AVI. gif: animated GIF without sound. wav/mp3/flac/aac: audio only, use .m4a for AAC. Quality defaults to balanced. youtube requires h264 MP4. For Reels/Shorts use mobile=fill (crop) or fit (allow bars), full_hd, h264 MP4, youtube. Preserves existing portrait framing. Poll export_status before disconnecting.",
             false,
         ),
         tool::<Status>(
@@ -311,6 +334,14 @@ pub(super) fn catalog() -> Vec<Value> {
 
 pub(super) fn text(v: impl Serialize) -> Value {
     json!({"type":"text","text":serde_json::to_string(&v).expect("serializable MCP result")})
+}
+
+// A long motion path is render data, not a list of agent-editable fields.
+fn tracking_summary(item: &mut Value, clip: &Clip) {
+    if !clip.tracking.is_empty() {
+        item.as_object_mut().unwrap().remove("tracking");
+        item["tracking_points"] = json!(clip.tracking.len());
+    }
 }
 
 fn previews(
@@ -608,12 +639,26 @@ impl Server {
             "This project already has video. Use dry_run or explicitly set replace_video=true to replace the main track."
         );
         p.clips.clear();
+        if let Some(framing) = args.mobile {
+            p.set_mobile(framing);
+        }
         let mut ids = Vec::new();
         for shot in &plan {
             ids.push(p.append(shot.media, shot.in_ms, Some(shot.out_ms))?);
             let clip = p.clips.last_mut().unwrap();
             clip.grade = grade;
             clip.volume = args.camera_volume.unwrap_or(1.);
+            if let Some(framing) = args.mobile {
+                clip.fill = framing == MobileFraming::Fill;
+            }
+            if let Some(point) = shot.subject {
+                let source = p
+                    .media
+                    .iter()
+                    .find(|m| m.id == shot.media)
+                    .context("Missing video")?;
+                clip.center_subject(source, p.aspect, point)?;
+            }
         }
         ensure!(p.duration() == target, "Unexpected edit length");
         let mut cursor = 0;
@@ -651,7 +696,7 @@ impl Server {
             at += duration;
         }
         p.validate()?;
-        let mut result = json!({"revision":args.revision,"duration_ms":p.duration(),"clip_count":plan.len(),"sections":sections});
+        let mut result = json!({"revision":args.revision,"duration_ms":p.duration(),"clip_count":plan.len(),"sections":sections,"aspect":p.aspect});
         if let Some(id) = analysis_id {
             result["music"] = json!({"analysis_id":id, "aligned_cuts":story.music_matches});
         }
@@ -663,9 +708,10 @@ impl Server {
             }
         }
         // Do all fallible analysis before saving; a reported error never commits.
+        let render_frames = args.mobile.is_some() || plan.iter().any(|shot| shot.subject.is_some());
         let sheet = args
             .storyboard
-            .map(|n| scan.storyboard(&plan, n))
+            .map(|n| scan.storyboard(&plan, n, render_frames.then_some(&p)))
             .transpose()?;
         if dry_run {
             self.draft = Some((self.next_job, raw));
@@ -760,6 +806,7 @@ impl Server {
                     fps_milli,
                     from_project,
                     revision,
+                    mobile,
                 } = serde_json::from_value(args)?;
                 let store = self.store(&project, true)?;
                 let name = name.as_deref().unwrap_or_else(|| {
@@ -777,7 +824,13 @@ impl Server {
                     (None, None) => Project::new(name),
                     _ => bail!("A copy needs both from_project and its revision"),
                 };
-                if let Some(a) = aspect {
+                if let Some(framing) = mobile {
+                    ensure!(
+                        from_project.is_some() && aspect.is_none(),
+                        "Use mobile with from_project and revision, without aspect"
+                    );
+                    p.set_mobile(framing);
+                } else if let Some(a) = aspect {
                     p.aspect = a;
                 }
                 if let Some(f) = fps_milli {
@@ -848,7 +901,7 @@ impl Server {
                     return Ok(Some(vec![text(
                         json!({"revision":snap.revision,"index":index,"id":clip.id,"media":clip.media,
                         "at_ms":at,"duration_ms":clip.duration(),"source_ms":p.source_sample(clip,at,time),
-                        "sound_ids":audible,"overlay_ids":visible}),
+                        "sound_ids":audible,"overlay_ids":visible,"tracking_points":clip.tracking.len()}),
                     )]));
                 }
                 if let Some(ids) = ids {
@@ -859,7 +912,9 @@ impl Server {
                     let mut items = vec![];
                     for id in ids {
                         let item = if let Some((at, c)) = p.positions().find(|(_, c)| c.id == id) {
-                            json!({"at_ms":at,"duration_ms":c.duration(),"clip":super::wire(c)?})
+                            let mut item = super::wire(c)?;
+                            tracking_summary(&mut item, c);
+                            json!({"at_ms":at,"duration_ms":c.duration(),"clip":item})
                         } else if let Some(a) = p.sounds.iter().find(|a| a.id == id) {
                             json!({"sound":a})
                         } else if let Some(o) = p.overlays.iter().find(|o| o.id == id) {
@@ -912,7 +967,11 @@ impl Server {
                         }
                         return Ok(Some(vec![text(info)]));
                     }
-                    let clips=p.positions().skip(start).take(n).map(|(at,c)|json!({"id":c.id,"media":c.media,"at_ms":at,"in_ms":c.in_ms,"out_ms":c.out_ms,"duration_ms":c.duration(),"speed":c.speed})).collect::<Vec<_>>();
+                    let clips = p.positions().skip(start).take(n).map(|(at,c)| {
+                        let mut item = json!({"id":c.id,"media":c.media,"at_ms":at,"in_ms":c.in_ms,"out_ms":c.out_ms,"duration_ms":c.duration(),"speed":c.speed});
+                        tracking_summary(&mut item, c);
+                        item
+                    }).collect::<Vec<_>>();
                     let mut info = json!({"revision":snap.revision,"project_ref":reference,"name":p.name,"duration_ms":p.duration(),
                         "fps_milli":p.fps_milli,"aspect":p.aspect,"clip_count":p.clips.len(),"media_count":p.media.len(),
                         "sound_count":p.sounds.len(),"overlay_count":p.overlays.len(),"presets":p.presets.keys().collect::<Vec<_>>(),
@@ -944,6 +1003,7 @@ impl Server {
                 let mut info = super::wire(&snap)?;
                 info["duration_ms"] = json!(snap.project.duration());
                 for (i, (at, c)) in snap.project.positions().enumerate() {
+                    tracking_summary(&mut info["project"]["clips"][i], c);
                     info["project"]["clips"][i]["at_ms"] = json!(at);
                     info["project"]["clips"][i]["duration_ms"] = json!(c.duration());
                 }
@@ -1067,6 +1127,11 @@ impl Server {
                 let request = serde_json::from_value::<super::audition::Args>(args)?;
                 return Ok(Some(request.run(self)?));
             }
+            "track_subject" => return Ok(Some(self.track_subject(serde_json::from_value(args)?)?)),
+            "tracking_status" | "cancel_tracking" => text(
+                self.tracking_status(serde_json::from_value(args)?, name == "cancel_tracking")?,
+            ),
+            "apply_tracking" => text(self.apply_tracking(serde_json::from_value(args)?)?),
             "transcribe_timeline" => text(self.transcribe(serde_json::from_value(args)?)?),
             "transcription_status" | "cancel_transcription" => text(self.transcription_status(
                 serde_json::from_value(args)?,
@@ -1081,8 +1146,17 @@ impl Server {
                     scopes,
                     view,
                     review_from,
+                    mobile,
+                    tracking_id,
                 } = serde_json::from_value(args)?;
-                let snap = self.read(&project)?;
+                let mut snap = self.read(&project)?;
+                if let Some(id) = tracking_id {
+                    let path = self.store(&project, false)?.path;
+                    snap.project = self.tracked_project(&path, &snap, id)?.1;
+                }
+                if let Some(framing) = mobile {
+                    snap.project.set_mobile(framing);
+                }
                 if let Some(start) = review_from {
                     ensure!(
                         times_ms.is_none()
@@ -1203,11 +1277,16 @@ impl Server {
                     resolution,
                     codec,
                     quality,
+                    mobile,
                 } = serde_json::from_value(args)?;
                 if self.jobs.values().any(Job::running) {
                     bail!("Finish or cancel the current render first");
                 }
-                let p = self.current(&project, revision)?;
+                let mut p = self.current(&project, revision)?;
+                if let Some(framing) = mobile {
+                    ensure!(!codec.audio_only(), "Mobile framing requires video");
+                    p.set_mobile(framing);
+                }
                 let path = self.path(&output, true)?;
                 let id = self.next_job;
                 self.jobs.insert(

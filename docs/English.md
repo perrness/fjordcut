@@ -27,6 +27,8 @@ For a quick tour, select **Try sample project** and choose a destination folder.
 7. For DJI footage select **Camera LUT → +** and choose the correct 3D .cube for the camera and recording profile. Check [DJI's own LUTs](https://www.dji.com/lut). The camera transform is applied before the creative look. The editor does not automatically detect D-Log or D-Log M. Camera-specific LUTs are not included.
 8. Press **⌘E** to export as MP4, MOV, MKV, WebM, AVI, GIF or audio only. Choices include 480p, 720p, 1080p, 1440p and 2160p. The project can be landscape, portrait or square. H.264 MP4 is a good sharing default. HEVC Main 10 offers 10-bit output. The project uses Rec.709 SDR. Preview quality is independent of export quality.
 
+In builds from main, choose **⌘E → Mobile 9:16** for Reels, Shorts or TikTok. Scrub the preview and choose **Fill screen** or **Fit**. Use **Adjust in a mobile copy** to edit the 9:16 version separately. Drag in the viewer or use **Clip → Track subject** to follow a person. Click a detail in the original frame, choose **Start tracking**, review the crop and choose **Apply tracking**. Use **Clip → Zoom** if the picture already fits the frame.
+
 For a YouTube upload, choose **MP4 · H.264 · AAC** and **YouTube**. Fjordcut writes a local SDR file at the project frame rate. It never publishes the export. Video export asks macOS to defer automatic system sleep. Keep the lid open for a long render.
 
 ## Work on the timeline

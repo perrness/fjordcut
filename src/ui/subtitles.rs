@@ -4,9 +4,8 @@ use crate::{
     language::{tr, translated},
     model::Ms,
     speech::{self, Job, State},
-    store::Snapshot,
 };
-use anyhow::{Context as _, Result, ensure};
+use anyhow::Result;
 use eframe::egui::*;
 use egui_phosphor::regular as i;
 use std::{ops::Range, sync::Arc, time::Duration};
@@ -77,24 +76,8 @@ impl Editor {
         self.show_dialog(Dialog::Subtitles);
     }
 
-    fn subtitle_snapshot(&self) -> Result<Snapshot> {
-        let changed = tr(
-            "Prosjektet er endret. Lukk vinduet og prøv igjen.",
-            "Project changed. Close this dialog and try again.",
-        );
-        let snap = self.store.as_ref().context(changed)?.load()?;
-        ensure!(
-            !self.dirty
-                && !self.importing
-                && snap.revision == self.revision
-                && snap.inode == self.saved_inode,
-            changed
-        );
-        Ok(snap)
-    }
-
     fn commit_subtitles(&mut self) -> Result<()> {
-        let mut snap = self.subtitle_snapshot()?;
+        let mut snap = self.analysis_snapshot()?;
         let first = self
             .subtitles
             .job
@@ -194,7 +177,7 @@ impl Editor {
             if btn(ui, i::WAVEFORM, &label, style) {
                 self.perform(|s| {
                     s.save()?;
-                    let snap = s.subtitle_snapshot()?;
+                    let snap = s.analysis_snapshot()?;
                     s.subtitles.job = Some(Job::start(
                         snap,
                         range,

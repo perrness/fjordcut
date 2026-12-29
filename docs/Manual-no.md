@@ -52,6 +52,22 @@ Bruk J eller L for å se bakover eller fremover. Flere trykk gir 2× og 4×. Bak
 
 Bruk I og O for å markere starten og slutten på et tidsrom. Trykk P for å spille utvalget eller ⇧P for å gjenta det. Uten markert tidsrom spiller P videoklippet ved spillehodet. Fjern markeringen med ⌥X.
 
+### Velg format og flytt utsnittet
+
+Klikk på formatet over spilleren. Velg 16:9, 9:16 eller 1:1 for hele prosjektet. Hvert klipp beholder innstillingene sine. Vil du beholde den brede filmen og jobbe videre i 9:16, velger du Lag mobilkopi. Lagre kopien i samme mappe. Den åpnes med klipp som fyller mobilskjermen.
+
+Sett spillehodet på klippet du vil endre. Velg Fyll og dra bildet i spilleren. Hvis personen står til venstre i opptaket, drar du bildet mot høyre. Bruk Zoom under Klipp for å komme nærmere. Knappen med siktekorset sentrerer bildet. Tilpass viser hele opptaket ved 1× zoom og kan gi svarte felt. Har du valgt et synlig lag, flytter du laget når du drar. Velg hovedklippet for å flytte videoen igjen.
+
+Et vanlig utsnitt gjelder hele klippet. Angre et drag med ⌘Z.
+
+### Følg en person i bevegelse
+
+Velg et klipp på hovedsporet og åpne Klipp → Følg motiv. Dra i tidslinjen til du ser personen tydelig. Vinduet viser hele originalbildet, så du kan også velge noen som står utenfor mobilutsnittet. Klikk på en tydelig detalj som følger personen, for eksempel en jakkelomme. Rammen viser hvor mye av bildet som blir med.
+
+Velg Start sporing. Fjordcut følger farger og detaljer framover og bakover fra bildet du valgte. Analysen skjer lokalt. Dra i tidslinjen for å sjekke resultatet, særlig der noen krysser bildet eller motivet forsvinner. Ved usikre treff åpnes forhåndsvisningen ved første usikre bilde. Utsnittet flyttes jevnt over korte opphold mellom treff og blir stående ved lengre opphold. Sporingen kjenner ikke igjen personer og kan følge feil motiv. Bruk Velg på nytt for å prøve et annet punkt eller Avbryt for å beholde klippet slik det var. Hvis noen endrer prosjektet eller bytter ut opptaket, lukkes utkastet. Velg motivet på nytt i det oppdaterte klippet.
+
+Velg Bruk sporing for å lagre bevegelsen i prosjektet. Klippet forblir helt, med samme lyd, hastighet og lengde. Sporing bruker Fyll, beholder zoom og nullstiller manuell forskyvning. Utsnittet kan bare flyttes der bildet er større enn rammen. Øk zoom eller bytt til 9:16 ved behov. Dra i spilleren for å forskyve hele bevegelsen. Stopp eller Tilpass gir fast utsnitt igjen. Angre en endring med ⌘Z. Hvis utsnittet og sporingen er uendret, får du ikke et ekstra angresteg.
+
 ### Del og sett sammen
 
 B deler valgt lyd eller lag under spillehodet, ellers hovedvideoen. Q beholder delen av hovedklippet etter spillehodet. W beholder delen før. Når du flytter lyd eller lag, kan S hjelpe deg å treffe en klippekant.
@@ -182,6 +198,8 @@ Koble til under MCP-innstillinger for å gi agenten tilgang til filmen. Åpne sa
 
 Velg varighet, rytme og farger og kopier klippeoppdraget til klienten. Beskriv turen, hvilke scener som må være med, og hvilken stemning du vil ha. Be om en arbeidsversjon før større endringer og et bildeark før eksport.
 
+Velg 9:16 · Reels, Shorts, TikTok for en kort mobilfilm. Prøv «Lag en Reel på 30 sekunder. Start med hoppet, hold skiløperen i bildet og vis meg utsnittene før eksport.» Agenten kan velge klipp, følge et motiv i bevegelse og kontrollere den stående filmen. Be den for eksempel følge skiløperen i rød jakke gjennom hele klippet og sjekke både starten, midten og slutten. Med Claude Desktop kan du lage en mobilkopi i spilleren og dele den før du starter.
+
 Har du ikke valgt musikk, kan du be agenten finne den i klippeoppdraget. Prøv «Finn stemningsfull musikk som passer fjellturen. La det være rolig i starten, bruk flere låter ved behov og klipp til takten. Demp musikken under tale.» Agenten kan se på utvalgte bilder, søke etter passende låter, hente dem til prosjektet og legge dem etter hverandre.
 
 Har du allerede valgt musikk, legg låtene på tidslinjen og merk dem som Musikk før du kopierer oppdraget. Agenten kan følge takten i den delen du har valgt av hver låt. Overlapper låtene, si hvilken som skal styre rytmen.
@@ -233,6 +251,12 @@ Hvis filer er flyttet, trykk på prosjektnavnet og velg å finne manglende filer
 Trykk ⌘E. Sjekk format, størrelse og bildefrekvens. Velg et ledig filnavn med riktig endelse. Eksporten bruker en kopi av prosjektet slik det var da du startet. Du kan fortsette å klippe mens den arbeider.
 
 Har du brukt låter fra Free To Use, velg Kopier kreditering i eksportvinduet. Lim inn teksten med titler, artister og lenke i beskrivelsen når du deler filmen på YouTube, Instagram eller andre sosiale medier. Påminnelsen vises i Fjordcut. Den legges aldri på bildet. Låter som bare finnes i biblioteket, låter med volum null og lyd etter siste bilde er utelatt.
+
+### Instagram Reels, YouTube Shorts og TikTok
+
+Velg Mobil 9:16 i eksportvinduet for å lage en lokal MP4-fil på 1080 × 1920 med H.264 og eventuell lyd i AAC. Filmen beholder lengde og bildefrekvens. Dra i tidslinjen under forhåndsvisningen for å sjekke flere steder.
+
+For en bred eller kvadratisk film kan du velge Fyll skjermen eller Tilpass. Eksporten endrer ikke prosjektet. Velg Juster i en mobilkopi for å flytte utsnittet i enkeltklipp og sjekke tekst og lag. Er filmen allerede i 9:16, brukes utsnittene fra spilleren. Velg Prosjekt i eksportvinduet for å styre oppløsning og filformat selv.
 
 ### Hvor skal filmen vises?
 
