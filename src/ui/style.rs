@@ -183,6 +183,12 @@ pub fn text(ui: &Ui, pos: Pos2, align: Align2, value: impl ToString, font: FontI
     ui.painter().text(pos, align, value, font, color);
 }
 
+/// Modal controls reuse the same egui ID across projects. Start with an
+/// empty undo stack and cursor whenever the user opens a new edit.
+pub(super) fn reset_text_field(ui: &Ui, key: impl Hash) {
+    TextEdit::store_state(ui.ctx(), ui.make_persistent_id(key), Default::default());
+}
+
 /// Keep a paste or cut separate from the previous burst of typing.
 /// egui normally merges fast changes into a single undo step.
 pub(super) fn text_field<'a>(
@@ -243,6 +249,39 @@ pub fn icon(ui: &Ui, pos: Pos2, symbol: &str, size: f32, color: Color32) {
 pub fn hit(ui: &Ui, id: impl Hash, r: Rect) -> Response {
     ui.interact(r, ui.id().with(id), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// egui counts clicks across widgets. A click on a nearby button must
+/// neither trigger nor swallow a double-click on a layer name or card.
+pub(super) fn clicked_twice(response: &Response) -> bool {
+    let ctx = &response.ctx;
+    if !ctx.input(|i| i.pointer.any_click()) {
+        return false;
+    }
+    let key = response.id.with("first-click");
+    let previous = ctx.data_mut(|d| d.remove_temp::<f64>(key));
+    if !response.clicked() {
+        return false;
+    }
+    let now = ctx.input(|i| i.time);
+    let delay = ctx.options(|o| o.input_options.max_double_click_delay);
+    if previous.is_some_and(|time| now - time < delay) {
+        return true;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, now));
+    false
+}
+
+pub(super) fn drag_label(ui: &Ui, pt: Pos2, name: String) {
+    Area::new(egui::Id::new("dnd"))
+        .order(Order::Tooltip)
+        .interactable(false)
+        .fixed_pos(pt + vec2(12., 14.))
+        .show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| {
+                ui.colored_label(ACCENT, name);
+            });
+        });
 }
 
 pub fn tool(ui: &Ui, r: Rect, symbol: &str, hint: &str, active: bool, enabled: bool) -> bool {

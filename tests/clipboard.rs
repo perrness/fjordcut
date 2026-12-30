@@ -73,6 +73,122 @@ fn pasting_a_catalogue_song_credits_an_already_imported_copy_of_the_file() -> Re
 }
 
 #[test]
+fn copying_across_projects_keeps_items_grouped_and_avoids_locked_rows() -> Result<()> {
+    let mut p = Project::new("Ålesund");
+    let first = p.layers[0].id;
+    let second = p.add_layer();
+    let a = p.add_overlay_to(first, None, Some("A".into()), 100, 500)?;
+    let b = p.add_overlay_to(first, None, Some("B".into()), 200, 300)?;
+    let c = p.add_overlay_to(second, None, Some("C".into()), 700, 500)?;
+    p.hide_layer(first, true)?;
+    let copied = Bundle::capture(&p, &[b, c, a])?;
+    p.hide_layer(first, false)?;
+    let mut to = Project::new("Bergen");
+    let protected = to.layers[0].id;
+    to.lock_layer(protected, true)?;
+    copied.paste(&mut to, 0)?;
+    let rows = to.overlays.iter().map(|o| o.layer_id).collect::<Vec<_>>();
+    assert!(!rows.contains(&protected));
+    assert_eq!(rows[0], rows[1]);
+    assert_ne!(rows[1], rows[2]);
+    assert!(to.layer(rows[0])?.hidden);
+    assert!(!to.layer(rows[2])?.hidden);
+    assert!(!to.layer(protected)?.hidden);
+    to.remove_layer(rows[0])?;
+    assert_eq!(to.overlays.len(), 1);
+    assert_eq!(to.overlays[0].text.as_deref(), Some("C"));
+    to.validate()
+}
+
+#[test]
+fn pasting_into_a_lower_row_preserves_locked_and_hidden_content() -> Result<()> {
+    let mut p = Project::new("Plassering");
+    let video = p.import(asset("Fjell.mov", Kind::Video));
+    p.append(video, 0, Some(4000))?;
+    let lower = p.layers[0].id;
+    let upper = p.add_layer();
+    let first = p.add_overlay_to(upper, Some(video), None, 0, 500)?;
+    let second = p.add_overlay_to(upper, Some(video), None, 500, 500)?;
+    p.overlays[1].offset_ms = 500;
+    p.lock_layer(upper, true)?;
+    let original = p.clone();
+    let copied = Bundle::capture(&p, &[first, second])?;
+    assert!(copied.paste_to(&mut p, 1000, Some(upper)).is_err());
+    assert_eq!(p, original);
+    copied.paste_to(&mut p, 1000, Some(lower))?;
+    assert_eq!(&p.overlays[2..], original.overlays.as_slice());
+    assert!(p.overlays[..2].iter().all(|o| o.layer_id == lower));
+    assert_eq!((p.overlays[0].at_ms, p.overlays[1].at_ms), (1000, 1500));
+    assert_eq!(p.layers, original.layers);
+    p.hide_layer(lower, true)?;
+    let target = p.add_layer();
+    let hidden = Bundle::capture(&p, &[p.overlays[0].id])?;
+    hidden.paste_to(&mut p, 2000, Some(target))?;
+    let placed = p.overlays.last().unwrap();
+    assert!(p.layer(placed.layer_id)?.hidden);
+    assert!(!p.layer(target)?.hidden);
+    assert_ne!(placed.layer_id, lower);
+    p.validate()
+}
+
+#[test]
+fn a_group_pasted_below_a_locked_row_preserves_paint_order_and_returns_matching_ids() -> Result<()>
+{
+    let mut src = Project::new("Titler");
+    let row = src.layers[0].id;
+    let mut ids = vec![];
+    for n in 0..256 {
+        ids.push(src.add_overlay_to(row, None, Some(format!("Tekst {n}")), n * 250, 300)?);
+    }
+    let front = src.add_layer();
+    ids.push(src.add_overlay_to(front, None, Some("Logo".into()), 0, 500)?);
+    ids.reverse();
+    let group = Bundle::capture(&src, &ids)?;
+    let mut dest = Project::new("Film");
+    let bottom = dest.layers[0].id;
+    dest.add_overlay_to(bottom, None, Some("Fra før".into()), 0, 500)?;
+    let locked = dest.add_layer();
+    dest.add_overlay_to(locked, None, Some("Låst".into()), 0, 500)?;
+    dest.lock_layer(locked, true)?;
+    let original = dest.overlays.clone();
+    let pasted = group.paste_to(&mut dest, 0, Some(bottom))?;
+    assert_eq!(pasted.len(), 257);
+    assert_eq!(dest.overlays.len(), 259);
+    assert_eq!(dest.overlays[0], original[0]);
+    assert_eq!(dest.overlays[257], original[1]);
+    for (n, o) in dest.overlays[1..257].iter().enumerate() {
+        assert_eq!(o.id, pasted[n]);
+        assert_eq!(o.layer_id, bottom);
+        assert_eq!(o.text, src.overlays[n].text);
+        assert_eq!(o.at_ms, src.overlays[n].at_ms);
+    }
+    assert_eq!(dest.overlays[258].id, pasted[256]);
+    assert_eq!(dest.overlays[258].layer_id, dest.layers[2].id);
+    dest.validate()
+}
+
+#[test]
+fn duplicating_a_hidden_video_keeps_its_picture_and_sound_hidden() -> Result<()> {
+    let mut p = Project::new("Duplikat");
+    let media = p.import(asset("Bølge.mov", Kind::Video));
+    let main = p.append(media, 0, Some(2000))?;
+    let top = p.add_layer();
+    let cutaway = p.add_overlay_to(top, Some(media), None, 0, 2000)?;
+    p.overlays[0].volume = 0.7;
+    p.hide_layer(top, true)?;
+    Bundle::capture(&p, &[main, cutaway])?.duplicate(&mut p)?;
+    assert_eq!(p.duration(), 4000);
+    assert_eq!(p.overlays.len(), 2);
+    assert_eq!(p.overlays[1].at_ms, 2000);
+    assert_eq!(p.overlays[1].volume, 0.7);
+    for o in &p.overlays {
+        assert!(p.layer(o.layer_id)?.hidden);
+    }
+    assert!(!p.layers[0].hidden);
+    p.validate()
+}
+
+#[test]
 fn paste_inside_a_clip_splits_it_and_keeps_existing_absolute_tracks() -> Result<()> {
     let mut p = original()?;
     let old = p.clone();

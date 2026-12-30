@@ -457,6 +457,30 @@ def run(exe, root, command, count):
             # Default-muted layers omit volume on disk and over the wire.
             assert abs(layer["width"]-0.34)<0.01 and "volume" not in layer
             assert layer["grade"]!=grade and layer["grade"]["saturation"]>1.0
+        if command in ("layers", "all"):
+            project = str((folder/"layers.fjord").relative_to(root))
+            c.call("create_project", project=project)
+            c.call("import_media", project=project, revision=1, paths=["sky.mov", "logo.png"])
+            c.call("edit_timeline", project=project, revision=2, edits=[
+                dict(op="append", media=1), dict(op="add_overlay", media=2, at_ms=0, duration_ms=1800)])
+            subprocess.run([exe, root/project], env=dict(env, FJORDCUT_SMOKE_MODE="layers",
+                           FJORDCUT_STATE_DIR=str(folder/"layer-state")), check=True, timeout=40)
+            saved = c.call("get_project", project=project)
+            doc = saved["project"]
+            assert len(doc["clips"]) == 1 and len(doc["layers"]) == 2
+            assert [o["media"] for o in doc["overlays"]] == [1, 2]
+            assert doc["layers"][0]["name"] == "Blå sjø"
+            assert doc["layers"][0]["id"] == doc["overlays"][0]["layer_id"]
+            # Replay the final hidden title, empty row and library copy through MCP.
+            for _ in range(3):
+                saved = c.call("undo_redo", project=project, revision=saved["revision"], redo=True)
+            stack = c.call("get_project", project=project)["project"]
+            copy = stack["overlays"][4]
+            assert copy["text"] == stack["overlays"][2]["text"]
+            assert copy["at_ms"] == 1500
+            active = c.call("get_project", project=project, at_ms=1550)
+            assert active["overlay_ids"] == [o["id"] for o in doc["overlays"]]
+            print("Pass: add, drop, reorder, scroll, lock, hide, rename, delete, undo, split and copy hidden titles.", flush=True)
         if command in ("library","all"):
             project=str((folder/"library.fjord").relative_to(root))
             c.call("create_project",project=project)

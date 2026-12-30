@@ -1,15 +1,21 @@
-use super::{Editor, Tab, platform, style::*};
+use super::{Editor, Tab, platform, style::*, timeline::Drag};
 use crate::language::tr;
 use crate::{
+    clipboard::Bundle,
     library::{Category, Entry, Sort},
     model::{Id, Kind, Ms},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use eframe::egui::*;
 use egui_phosphor::regular as i;
 
-#[derive(Clone, Copy)]
-pub(super) struct Drag(pub Id);
+// The first click can select an existing use and move the playhead.
+// Keep the original insertion point without changing that selection.
+pub(super) struct LibraryInsert {
+    id: Id,
+    at: Ms,
+    preferred_layer: Option<Id>,
+}
 
 pub(super) fn waveform(ui: &Ui, r: Rect, bins: &[f32], start: f32, end: f32, color: Color32) {
     if bins.is_empty() || r.width() < 2. {
@@ -288,23 +294,15 @@ impl Editor {
                 self.perform(|s| s.open_music(None));
             }
         }
-        if let Some(drag) = DragAndDrop::payload::<Drag>(ui.ctx())
+        if let Some(Drag::Entry(id)) = Drag::current(ui.ctx(), self.revision)
             && let Some(pt) = ui.ctx().pointer_hover_pos()
         {
             let name = items
                 .iter()
-                .find(|e| e.id == drag.0)
+                .find(|e| e.id == id)
                 .map(|e| e.name.clone())
                 .unwrap_or_default();
-            Area::new(eframe::egui::Id::new("dnd"))
-                .order(Order::Tooltip)
-                .interactable(false)
-                .fixed_pos(pt + vec2(12., 14.))
-                .show(ui.ctx(), |ui| {
-                    Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.colored_label(ACCENT, name);
-                    });
-                });
+            drag_label(ui, pt, name);
         }
     }
 
@@ -313,10 +311,14 @@ impl Editor {
         let (sym, col) = category_style(item.category);
         let selected = self.focused == Some(id)
             || (self.selected == Some(id) && item.category == Category::Text);
+        #[cfg(feature = "ui-test")]
+        if self.catalog_test.is_some() && item.category == Category::Music {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(eframe::egui::Id::new("music_card"), row.center()));
+        }
         let res = ui
             .interact(row, ui.id().with(("entry", id)), Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::Grab);
-        res.dnd_set_drag_payload(Drag(id));
         if selected || res.hovered() {
             ui.painter()
                 .rect_filled(row, 7, if selected { ACTIVE } else { RAISED });
@@ -459,7 +461,14 @@ impl Editor {
                 ui.label(meta);
             })
         };
+        self.rail
+            .remember_drag(&res, Drag::Entry(id), self.revision, Some(add));
         let add_btn = hit(ui, ("add", id), add);
+        #[cfg(feature = "ui-test")]
+        if item.category == Category::Text && self.layer_test.is_some() {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(eframe::egui::Id::new(("copy-title", id)), add));
+        }
         if add_btn.hovered() {
             ui.painter().rect_filled(add, 6, HOVER);
         }
@@ -487,31 +496,30 @@ impl Editor {
             _ => tr("Legg ved spillehodet", "Insert at playhead"),
         };
         let add = add_btn.on_hover_text(title).clicked();
-        if add || res.double_clicked() {
-            // A single click already sought to the first occurrence. Keep
-            // the original playhead for the matching double-click only.
-            let at = self
-                .library_click
-                .take()
-                .filter(|(first, _)| !add && *first == id)
-                .map_or_else(|| self.insert_at(), |(_, at)| at);
-            self.perform(|s| s.add_entry(id, at, None));
+        let double_click = clicked_twice(&res);
+        if add {
+            self.library_click = None;
+            self.perform(|s| s.add_entry(id, s.insert_at(), None, None));
+        } else if double_click
+            && let Some(first) = self.library_click.take()
+            && first.id == id
+        {
+            self.perform(|s| s.insert_entry(first, None, None));
         } else if res.clicked() {
-            self.library_click = Some((id, self.insert_at()));
-            self.focused = Some(id);
+            self.library_click = Some(self.library_insert(id, self.insert_at()));
             // A LUT double-click targets the currently selected clip.
             if item.category != Category::Lut
                 && let (Some(first), Some(target)) = (item.first_use_ms, item.first_item_id)
             {
-                self.extra.clear();
-                self.selected = Some(target);
+                self.select(target, false);
                 self.seek(first, true);
             }
+            self.focused = Some(id);
         }
         res.context_menu(|ui| {
             if ui.button(title).clicked() {
                 ui.close();
-                self.perform(|s| s.add_entry(id, s.insert_at(), None));
+                self.perform(|s| s.add_entry(id, s.insert_at(), None, None));
             }
             if !self.p.clips.is_empty()
                 && matches!(item.category, Category::Sound | Category::Music)
@@ -557,7 +565,7 @@ impl Editor {
                         .clicked()
                 {
                     ui.close();
-                    self.perform(|s| s.add_video_layer(id, s.insert_at()));
+                    self.perform(|s| s.add_video_layer(id, s.insert_at(), None));
                 }
                 if video
                     && audio
@@ -593,7 +601,7 @@ impl Editor {
         });
     }
 
-    pub(super) fn add_video_layer(&mut self, media: Id, time: Ms) -> Result<()> {
+    pub(super) fn add_video_layer(&mut self, media: Id, time: Ms, layer: Option<Id>) -> Result<()> {
         let end = self.p.duration();
         ensure!(
             end > 0,
@@ -609,7 +617,11 @@ impl Editor {
         );
         let at = time.clamp(0, end - 1);
         let span = source.duration_ms.min(end - at);
-        let id = self.p.add_overlay(Some(media), None, at, span);
+        let id = if let Some(layer) = layer.or_else(|| self.layer_for_insert()) {
+            self.p.add_overlay_to(layer, Some(media), None, at, span)?
+        } else {
+            self.p.add_overlay(Some(media), None, at, span)
+        };
         self.tab = Tab::Picture;
         self.select(id, true);
         self.change(true);
@@ -620,23 +632,60 @@ impl Editor {
         Ok(())
     }
 
-    pub(super) fn add_entry(&mut self, id: Id, at: Ms, index: Option<usize>) -> Result<()> {
+    fn library_insert(&self, id: Id, at: Ms) -> LibraryInsert {
+        LibraryInsert {
+            id,
+            at,
+            preferred_layer: self.layer_for_insert(),
+        }
+    }
+
+    pub(super) fn add_entry(
+        &mut self,
+        id: Id,
+        at: Ms,
+        index: Option<usize>,
+        layer: Option<Id>,
+    ) -> Result<()> {
+        self.insert_entry(self.library_insert(id, at), index, layer)
+    }
+
+    fn insert_entry(
+        &mut self,
+        insert: LibraryInsert,
+        index: Option<usize>,
+        drop_layer: Option<Id>,
+    ) -> Result<()> {
+        let LibraryInsert {
+            id,
+            at,
+            preferred_layer,
+        } = insert;
         self.pause();
         let at = at.clamp(0, (self.p.duration() - 1).max(0));
+        let layer = drop_layer.or(preferred_layer);
         let result = if let Some(t) = self
             .p
             .overlays
             .iter()
             .find(|o| o.id == id && o.text.is_some())
-            .cloned()
         {
-            let new = self.p.id();
-            self.p.overlays.push(crate::model::Overlay {
-                id: new,
-                at_ms: at,
-                ..t
-            });
-            new
+            // Only an explicit drop onto another row can reveal a hidden
+            // title. The empty row selected by + Layer is just a default.
+            let target = if self.p.layer(t.layer_id)?.hidden {
+                drop_layer
+            } else {
+                layer
+            };
+            if let Some(row) = target {
+                let mut title = t.clone();
+                title.at_ms = at;
+                self.p.copy_overlays([title], row)?[0]
+            } else {
+                // A library title is a timeline item. Ordinary copy preserves
+                // its layer's visibility without replacing the clipboard.
+                Bundle::capture(&self.p, &[id])?.paste(&mut self.p, at)?[0]
+            }
         } else {
             let m = self.p.media(id)?;
             ensure!(
@@ -656,15 +705,22 @@ impl Editor {
                     self.p.add_sound(id, at, 0, None)?
                 }
                 Kind::Image | Kind::Gif => {
-                    self.p
-                        .add_overlay(Some(id), None, at, (self.p.duration() - at).clamp(1, 3000))
+                    let span = (self.p.duration() - at).clamp(1, 3000);
+                    if let Some(layer) = layer {
+                        self.p.add_overlay_to(layer, Some(id), None, at, span)?
+                    } else {
+                        self.p.add_overlay(Some(id), None, at, span)
+                    }
                 }
                 Kind::Lut => {
-                    let target = self
-                        .selected
-                        .filter(|item| self.p.grade(*item).is_some())
-                        .or_else(|| self.p.clip_at(at).map(|(_, c)| c.id))
-                        .context(tr("Velg et klipp", "Select a clip"))?;
+                    // A drop supplies its own time. The library button uses
+                    // the displayed frame, including at the end of the movie.
+                    let point = if index.is_some() {
+                        at
+                    } else {
+                        self.displayed_at()
+                    };
+                    let target = self.grade_target(point)?;
                     self.p.grade_mut(target).unwrap().lut = Some(id);
                     self.tab = Tab::Grade;
                     target

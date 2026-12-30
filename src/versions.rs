@@ -130,7 +130,7 @@ impl Store {
         let info =
             Version::parse(&file).context(tr("Ugyldig versjonsnavn", "Invalid version name"))?;
         let dest = Self::new(&self.versions_dir()?.join(file))?;
-        dest.create(snapshot.project)?;
+        dest.create_version(snapshot)?;
         Ok(info)
     }
 
@@ -161,12 +161,49 @@ mod tests {
         assert!(s.save_version(1, "Stale", |_| Ok(())).is_err());
         let copy = s.version(&v.file)?.load()?;
         assert_eq!(copy.project.name, "A");
-        let restore = s.save(2, copy.project)?;
+        let restore = s.save_restored(2, None, copy)?;
         assert_eq!(restore.project.name, "A");
         assert_eq!(s.history(3, false, |_| Ok(()))?.project.name, "B");
         assert_eq!(s.versions()?.len(), 1);
         Ok(())
     }
+
+    #[test]
+    fn a_named_version_keeps_only_shared_item_identities_across_a_fork() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let store = Store::new(&folder.path().join("To titler.fjord"))?;
+        let mut p = Project::new("Lørdag");
+        let row = p.layers[0].id;
+        let logo = p.add_overlay_to(row, None, Some("Logo".into()), 0, 500)?;
+        store.create(p.clone())?;
+        let added_row = p.add_layer();
+        let title = p.add_overlay_to(row, None, Some("2026".into()), 500, 500)?;
+        store.save(1, p)?;
+        let version = store.save_version(2, "Med årstall", |_| Ok(()))?;
+        let copy = store.version(&version.file)?.load()?;
+        assert!(!copy.can_undo && !copy.can_redo);
+        let mut other = store.history(2, false, |_| Ok(()))?.project;
+        other.name = "Søndag".into();
+        assert_eq!(other.add_layer(), added_row);
+        assert_eq!(
+            other.add_overlay_to(row, None, Some("2026".into()), 500, 500)?,
+            title
+        );
+        let sibling = store.save(3, other)?;
+        store.save_restored(4, None, copy)?;
+        let restored = store.load()?;
+        let shared = restored.shared_items(&sibling.history_keys());
+        assert!(shared.keeps(logo));
+        assert!(!shared.keeps(title));
+        assert!(shared.keeps_layer(row));
+        assert!(!shared.keeps_layer(added_row));
+        let undo = store.history(5, false, |_| Ok(()))?;
+        assert_eq!(undo.shared_items(&restored.history_keys()), shared);
+        let redo = store.history(6, true, |_| Ok(()))?;
+        assert_eq!(redo.shared_items(&undo.history_keys()), shared);
+        Ok(())
+    }
+
     #[test]
     fn reject_traversal_and_linked_version_folders() -> Result<()> {
         let root = tempfile::tempdir()?;

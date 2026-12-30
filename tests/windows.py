@@ -129,7 +129,8 @@ def subtitle_frames(exe, root):
     # at a small playback size without needing a voice or external fonts.
     data = json.loads((root / "Silence.fjord").read_bytes())
     edit = data["project"]
-    edit["overlays"].append(dict(id=edit["next_id"], media=None, subtitle=True,
+    edit["overlays"].append(dict(id=edit["next_id"], layer_id=edit["layers"][0]["id"],
+                                 media=None, subtitle=True,
                                  text="Hei, har du lyst til å bli med\npå tur til Bergen i morgen?",
                                  style="label", at_ms=500, duration_ms=1000, x=0.5, y=0.86,
                                  width=0.86, opacity=1.0, fade_in_ms=0, fade_out_ms=0))

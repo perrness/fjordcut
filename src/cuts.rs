@@ -100,6 +100,7 @@ impl Project {
             return Ok(created);
         }
         if let Some(i) = self.overlays.iter().position(|o| o.id == id) {
+            self.check_unlocked(id)?;
             let mut right = self.overlays[i].clone();
             let elapsed = at - right.at_ms;
             ensure!(elapsed > 0 && elapsed < right.duration_ms, inside);

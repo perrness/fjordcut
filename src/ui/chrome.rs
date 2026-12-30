@@ -733,13 +733,18 @@ impl Editor {
             // Mark the canvas even where black bars meet the dark viewer.
             ui.painter()
                 .rect_stroke(surface, 0, Stroke::new(1., BORDER), StrokeKind::Outside);
-            let at = self.head.min((self.p.duration() - 1).max(0));
-            let selected = self.p.overlays.iter_mut().find(|o| {
-                Some(o.id) == self.selected && at >= o.at_ms && at < o.at_ms + o.duration_ms
-            });
+            let at = self.displayed_at();
+            let layer = self.selected_layer();
+            let selected = layer
+                .and_then(|id| self.p.layer(id).ok())
+                .filter(|row| !row.locked && !row.hidden)
+                .and_then(|row| self.selected_layer_item_at(row.id, at).ok().flatten())
+                .map(|o| o.id);
+            // A locked or ambiguous row must not redirect a drag to the main clip.
+            let pan = layer.is_none() && !self.rail.lost_selection && self.trim_source.is_none();
             let resp = ui
                 .interact(surface, ui.id().with("surface"), Sense::click_and_drag())
-                .on_hover_cursor(if selected.is_some() || self.trim_source.is_none() {
+                .on_hover_cursor(if selected.is_some() || pan {
                     CursorIcon::Move
                 } else {
                     CursorIcon::PointingHand
@@ -747,15 +752,18 @@ impl Editor {
             if resp.dragged_by(PointerButton::Primary)
                 || resp.drag_stopped_by(PointerButton::Primary)
             {
-                if let Some(o) = selected {
-                    if resp.dragged() {
-                        let delta = resp.drag_delta() / surface.size();
-                        o.x = (o.x + delta.x as f64).clamp(0., 1.);
-                        o.y = (o.y + delta.y as f64).clamp(0., 1.);
-                        self.pause();
-                        self.change(true);
-                    }
-                } else if self.trim_source.is_none() {
+                if let Some(id) = selected
+                    && resp.dragged()
+                    && resp.drag_delta() != Vec2::ZERO
+                    && let Some(o) = self.p.overlays.iter_mut().find(|o| o.id == id)
+                {
+                    let delta = resp.drag_delta() / surface.size();
+                    o.x = (o.x + delta.x as f64).clamp(0., 1.);
+                    o.y = (o.y + delta.y as f64).clamp(0., 1.);
+                    self.make_primary(id);
+                    self.pause();
+                    self.change(true);
+                } else if pan {
                     self.drag_clip(&resp, surface);
                 }
             } else if (resp.secondary_clicked()
@@ -1048,6 +1056,8 @@ impl Editor {
         let can_close = can_close && self.updates.install != super::updates::Install::Installing;
         let title = match dialog {
             Dialog::Catalog => tr("Finn musikk  ·  Free To Use", "Find music  ·  Free To Use"),
+            Dialog::RenameLayer(_) => tr("Gi laget nytt navn", "Rename layer"),
+            Dialog::DeleteLayer(_) => tr("Slett lag", "Delete layer"),
             Dialog::Export => tr("Eksporter film", "Export movie"),
             Dialog::Subtitles => tr("Lag undertekster", "Generate subtitles"),
             Dialog::Tracking => tr("Følg motiv", "Track subject"),
@@ -1110,6 +1120,8 @@ impl Editor {
                 ui.add_space(7.);
                 match dialog {
                     Dialog::Catalog => self.catalog_modal(ui),
+                    Dialog::RenameLayer(id) => self.rename_layer_modal(ui, id),
+                    Dialog::DeleteLayer(id) => self.delete_layer_modal(ui, id),
                     Dialog::Help => self.help_modal(ui),
                     Dialog::Updates => self.updates_modal(ui),
                     Dialog::Project => self.project_modal(ui),

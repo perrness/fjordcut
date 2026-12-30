@@ -1,6 +1,6 @@
 //! Optional Mac UI smoke test, excluded from production builds. Only saves
 //! the editor's own egui surface. AVPlayerLayer is tested separately.
-use super::*;
+use super::{layer_smoke::timeline_x, *};
 
 pub(super) struct Test {
     start: Instant,
@@ -852,12 +852,14 @@ impl Editor {
         let right = (w * 0.224).clamp(280., 354.);
         let target = (left + 160.).min(w - right - 435.);
         let bottom = ((h - 58.) * 0.385).clamp(248., 371.);
-        let video_y = h - bottom + 71. + (bottom - 111.) / 5. * 2.5 + 10.;
+        let layers = self.p.layers.len() as f32;
+        let line = ((bottom - 111.) / (layers + 3.)).floor().max(24.);
+        let video_y = h - bottom + 71. + line * (layers + 0.5) + 13.;
         if matches!(self.test.mode.as_str(), "clipboard" | "resume" | "notes") {
             self.clipboard_input(ctx, input, video_y, w, step);
             return;
         }
-        let edge = 119. + (w - 140.) / 3. - 5.;
+        let edge = timeline_x(w, 1. / 3.) - 5.;
         let mut pointer = |x, y, pressed: Option<bool>| {
             let pos = pos2(x, y);
             input.events.push(Event::PointerMoved(pos));
@@ -965,8 +967,8 @@ impl Editor {
         if matches!(self.test.mode.as_str(), "review-left" | "review-right") {
             // The original take is one second, played at double speed.
             let left = self.test.mode == "review-left";
-            let width = w - 140.;
-            let start = 119. + if left { 3. } else { width - 5. };
+            let width = w - timeline::LABEL - 30.;
+            let start = timeline_x(w, 0.) + if left { 3. } else { width - 5. };
             let end = start + width * (if left { 167. } else { -333. }) / 500.;
             match step {
                 1 => {
@@ -1023,8 +1025,8 @@ impl Editor {
         }
         if self.test.mode == "conflict" {
             let folder = self.test.folder.as_ref().unwrap();
-            let start = 119. + (w - 140.) * 0.125;
-            let end = 119. + (w - 140.) * 0.425;
+            let start = timeline_x(w, 0.125);
+            let end = timeline_x(w, 0.425);
             match step {
                 1 => pointer(start, video_y, None),
                 2 => pointer(start, video_y, Some(true)),
@@ -1040,9 +1042,9 @@ impl Editor {
                         (self.dialog == Some(Dialog::Conflict)).to_string(),
                     )
                     .unwrap();
-                    let current = self.store.as_ref().unwrap().load().unwrap();
-                    self.accept(current, true);
-                    self.dialog = None;
+                    self.reload_conflict().unwrap();
+                    assert!(self.selection().is_empty());
+                    assert!(!self.can_split());
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
                 _ => {}
@@ -1055,8 +1057,8 @@ impl Editor {
         let lift_y = 197. + ((right - 65.) / 4.).min(60.);
         let knot_x = w - right * 0.52;
         let knot_y = 303.;
-        let layer_y = h - bottom + 71. + (bottom - 111.) / 5. * 1.5;
-        let layer_x = 119. + (w - 140.) * 0.15;
+        let layer_y = h - bottom + 71. + line * 0.5;
+        let layer_x = timeline_x(w, 0.15);
         match step {
             1 => pointer(left, 240., None),
             2 => pointer(left, 240., Some(true)),
@@ -1084,7 +1086,7 @@ impl Editor {
             13 if self.skim_frame.is_none() => return,
             13 => assert!(self.skim_request.is_some_and(|(id, at)| id == 1 && at > 0)),
             14..=16 => pointer(
-                119. + (w - 140.) * 0.25,
+                timeline_x(w, 0.25),
                 h - bottom + 58.,
                 if step == 14 { None } else { Some(step == 15) },
             ),
@@ -1105,6 +1107,11 @@ impl Editor {
             20 | 21 => pointer(282., 28., Some(step == 20)),
             22 => {
                 assert_eq!(self.p.clips.len(), 2, "undo");
+                assert_eq!(
+                    self.selected,
+                    Some(self.p.clips[0].id),
+                    "selection after undoing a main cut"
+                );
                 pointer(w - right * 0.5, 255., None);
             }
             23 | 24 => pointer(w - right * 0.5, 255., Some(step == 23)),
@@ -1119,8 +1126,8 @@ impl Editor {
             }
             29 => pointer(40., 221., Some(true)),
             30 => pointer(75., 260., None),
-            31 => pointer(w - 155., h - bottom + 100., None),
-            32 => pointer(w - 155., h - bottom + 100., Some(false)),
+            31 => pointer(w - 155., video_y, None),
+            32 => pointer(w - 155., video_y, Some(false)),
             33 => {
                 assert_eq!(self.p.clips.len(), 3, "video drop");
                 assert_eq!(self.p.clips[2].media, 1);
@@ -1128,7 +1135,7 @@ impl Editor {
             }
             34 => pointer(edge, video_y, Some(true)),
             35 => pointer(edge - 28., video_y, None),
-            36 => pointer(edge - (w - 140.) / 12., video_y, None),
+            36 => pointer(timeline_x(w, 0.25) - 5., video_y, None),
             37 if self.loading => return,
             37 => {
                 assert!(
@@ -1136,7 +1143,7 @@ impl Editor {
                     "source {:?}",
                     self.trim_source
                 );
-                pointer(edge - (w - 140.) / 12., video_y, Some(false));
+                pointer(timeline_x(w, 0.25) - 5., video_y, Some(false));
             }
             38 => {
                 assert!(self.trim_source.is_none());
@@ -1288,7 +1295,7 @@ impl Editor {
             }
         };
         let click = |input: &mut egui::RawInput, fraction: f32, mods: Modifiers, pressed: bool| {
-            let pos = pos2(119. + (w - 140.) * fraction, y);
+            let pos = pos2(timeline_x(w, fraction), y);
             input.modifiers = mods;
             input.events.push(Event::PointerMoved(pos));
             input.events.push(Event::PointerButton {
@@ -1420,7 +1427,7 @@ impl Editor {
         if let Some(fraction) = hover {
             input
                 .events
-                .push(Event::PointerMoved(pos2(119. + (w - 140.) * fraction, y)));
+                .push(Event::PointerMoved(pos2(timeline_x(w, fraction), y)));
         }
         match step {
             1 => {
@@ -1621,8 +1628,17 @@ impl Editor {
             18 => {
                 self.importing = false;
                 self.dialog = None;
+                self.focus_layer(self.p.layers[0].id);
+            }
+            19 => {
+                assert!(self.layer_for_insert().is_some());
+                assert!(!unsafe { fc_choose_menu(c"duplicate".as_ptr()) });
+                choose("clear");
+            }
+            20 => {
+                assert!(self.layer_for_insert().is_none());
                 eprintln!(
-                    "Pass: native editor menus, text copy, cut, paste, undo, rename and protected Quit."
+                    "Pass: native editor menus, text copy, cut, paste, undo, rename, deselect empty layer and protected Quit."
                 );
                 fs::write(folder.join("quit-check"), "pass").unwrap();
                 choose("quit");

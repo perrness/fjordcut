@@ -1,5 +1,6 @@
 """Cutaways with camera sound, by a client connected over MCP."""
 import array
+import base64
 import math
 from pathlib import Path
 import sys
@@ -7,6 +8,82 @@ import tempfile
 
 from formats import wait
 from workflow import Client, decode
+
+
+def stacked_layers(c, root, tmp):
+    project = str((Path(tmp)/"Øya med lag.fjord").relative_to(root))
+    c.call("create_project", project=project)
+    c.call("import_media", project=project, revision=1,
+           paths=["sky.mov", "delayed.mov", "logo.png", "bell.wav"])
+    c.call("edit_timeline", project=project, revision=2, edits=[
+        dict(op="append", media=1), dict(op="add_sound", media=4, at_ms=0),
+        dict(op="add_overlay", media=2, at_ms=0, duration_ms=2000, volume=1),
+        dict(op="add_overlay", media=3, at_ms=0, duration_ms=2000, width=0.8)])
+    video, logo = c.call("get_project", project=project, track="layers")["layers"]
+
+    def center(path, start=0):
+        seek = ["-ss", str(start)] if start else []
+        rgb = decode(path, *seek, "-an", "-vf", "scale=32:18", "-frames:v", "1",
+                     "-pix_fmt", "rgb24", "-f", "rawvideo").stdout
+        i = (9*32+16)*3
+        return tuple(rgb[i:i+3])
+
+    def check(revision, yellow, audible, start=0):
+        result = c.request("tools/call", dict(name="preview_timeline", arguments=dict(
+            project=project, times_ms=[start * 1000])))
+        assert not result["isError"], result["content"][0]
+        still = Path(tmp)/"preview.jpg"
+        still.write_bytes(base64.b64decode(next(x["data"] for x in result["content"]
+                                               if x["type"] == "image")))
+        out = Path(tmp)/f"stack-{revision}.mp4"
+        job = c.call("export_video", project=project, revision=revision,
+                     output=str(out.relative_to(root)), resolution="sd", codec="h264")
+        info = wait(c, job["job_id"])
+        assert info["status"] == "complete", info
+        for path in (still, out):
+            r, g, b = center(path, start if path == out else 0)
+            assert (min(r, g) > 200 and b < 50 if yellow else
+                    max(r, g) < 50 and b > 200), (path, r, g, b)
+        # The bell ends at 0.4 s. Only the blue video can sound at 1.4 s.
+        audio = array.array("h", decode(out, "-vn", "-ar", "48000", "-ac", "1", "-f", "s16le").stdout)
+        audio = audio[start * 48000:]
+        assert max(map(abs, audio[:9600])) > 100
+        peak = max(map(abs, audio[67200:72000]), default=0)
+        assert (peak > 1000 if audible else peak < 20), peak
+
+    check(3, True, True)
+    c.call("edit_timeline", project=project, revision=3,
+           edits=[dict(op="move_layer", layer_id=logo["id"], index=0)])
+    check(4, False, True)
+    c.call("edit_timeline", project=project, revision=4,
+           edits=[dict(op="set_layer", layer_id=video["id"], hidden=True)])
+    check(5, True, False)
+    state = c.call("get_project", project=project)["project"]
+    item = state["overlays"][1]
+    assert item["id"] not in c.call("get_project", project=project, at_ms=500)["overlay_ids"]
+    c.call("edit_timeline", project=project, revision=5, edits=[
+        dict(op="set_layer", layer_id=video["id"], locked=True),
+        dict(op="grade", id=0, exposure=0.5)])
+    for op in [dict(op="grade", id=item["id"], exposure=1),
+               dict(op="mix", id=item["id"], volume=0.2)]:
+        result = c.request("tools/call", dict(name="edit_timeline", arguments=dict(
+            project=project, revision=6, edits=[op])))
+        assert result["isError"], op
+    graded = c.call("get_project", project=project)["project"]
+    assert graded["clips"][0]["grade"]["exposure"] == 0.5
+    assert graded["overlays"][1] == item
+    # Duplicate the whole edit. The hidden cutaway must not cover the logo
+    # or add camera sound in the second half of the movie.
+    ids = [o["id"] for track in ("clips", "sounds", "overlays") for o in graded[track]]
+    c.call("edit_timeline", project=project, revision=6, edits=[
+        dict(op="set_layer", layer_id=video["id"], locked=False),
+        dict(op="duplicate", ids=ids)])
+    duplicate = c.call("get_project", project=project)["project"]
+    assert [o["media"] for o in duplicate["overlays"]] == [3, 2, 3, 2]
+    active = c.call("get_project", project=project, at_ms=2500)["overlay_ids"]
+    assert active == [duplicate["overlays"][2]["id"]], active
+    check(7, True, False, start=2)
+    print("Pass: preview and export follow layer order and preserve hidden picture and sound on duplicate.")
 
 
 def shortened_layer(c,root,tmp):
@@ -40,6 +117,7 @@ def shortened_layer(c,root,tmp):
 
 def run(exe,root):
     with tempfile.TemporaryDirectory(dir=root) as tmp, Client(exe,root) as c:
+        stacked_layers(c,root,tmp)
         shortened_layer(c,root,tmp)
         project = str((Path(tmp)/"Layers.fjord").relative_to(root))
         c.call("create_project",project=project)

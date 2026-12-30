@@ -1,8 +1,8 @@
-use super::{Editor, style::*};
+use super::{Dialog, Editor, SharedItems, style::*};
 use crate::{
     clipboard::Bundle,
     language::{tr, translated},
-    model::Id,
+    model::{Id, Project},
 };
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::{self, Event, Key, Ui};
@@ -37,7 +37,100 @@ impl Editor {
             .collect()
     }
 
-    fn choose(&mut self, ids: Vec<Id>, jump: bool) {
+    // Undoing a main cut can remove the selected half. Follow its source
+    // frame into the restored clip, never an unrelated sound or layer.
+    pub(super) fn same_main_frame(&self, next: &Project, selected: Id) -> bool {
+        let Some(((a, old), (b, new))) = self.p.clip_at(self.head).zip(next.clip_at(self.head))
+        else {
+            return false;
+        };
+        self.extra.is_empty()
+            && old.id == selected
+            && old.media == new.media
+            && self.p.media(old.media).ok() == next.media(new.media).ok()
+            && self
+                .p
+                .video_point_us(old, a, self.head)
+                .abs_diff(next.video_point_us(new, b, self.head))
+                <= 1000
+    }
+
+    // Across branches, numbers can be reassigned to unrelated items,
+    // layers and sources. Check pending work even after deselection.
+    pub(super) fn reconcile_items(&mut self, prior: Option<&Project>, shared: SharedItems) {
+        use std::collections::{HashMap, HashSet};
+        fn pairs<'a, T>(
+            old: &'a [T],
+            new: &'a [T],
+            id: impl Fn(&T) -> Id + 'a,
+        ) -> impl Iterator<Item = (&'a T, &'a T)> {
+            let old: HashMap<_, _> = old.iter().map(|item| (id(item), item)).collect();
+            new.iter()
+                .filter_map(move |item| Some((*old.get(&id(item))?, item)))
+        }
+        let feedback = self.dialog == Some(Dialog::Feedback) || self.review.interrupted;
+        let targets = self.selected.is_some() || self.apply_lut_to.is_some() || feedback;
+        if targets || !self.shown_overlays.is_empty() {
+            let p = &self.p;
+            let old = prior.unwrap_or(p);
+            let sources: HashSet<_> = pairs(&old.media, &p.media, |m| m.id)
+                .filter_map(|(a, b)| (a == b).then_some(b.id))
+                .collect();
+            let mut ids = HashSet::new();
+            let mut retained = 0;
+            for (a, b) in pairs(&old.overlays, &p.overlays, |o| o.id) {
+                if shared.keeps(b.id) {
+                    ids.insert(b.id);
+                    // An edit or undo can change an item's text, timing or
+                    // row without changing its ID. Its old preview expires.
+                    if self.shown_overlays.contains_key(&b.id)
+                        && a.media == b.media
+                        && b.media.is_none_or(|id| sources.contains(&id))
+                        && a.layer_id == b.layer_id
+                        && a.text == b.text
+                        && a.subtitle == b.subtitle
+                        && a.at_ms == b.at_ms
+                        && a.offset_ms == b.offset_ms
+                        && a.duration_ms == b.duration_ms
+                    {
+                        retained += 1;
+                    }
+                }
+            }
+            if targets {
+                let clips = pairs(&old.clips, &p.clips, |c| c.id).map(|(_, b)| b.id);
+                let sounds = pairs(&old.sounds, &p.sounds, |s| s.id).map(|(_, b)| b.id);
+                ids.extend(clips.chain(sounds).filter(|&id| shared.keeps(id)));
+            }
+            // Let the import finish in the library if its video disappeared.
+            self.apply_lut_to = self.apply_lut_to.filter(|id| ids.contains(id));
+            if feedback {
+                self.review.reconcile(p, shared, &ids);
+            }
+            if let Some(id) = self.selected {
+                self.extra.retain(|id| ids.contains(id));
+                if !ids.contains(&id) {
+                    self.selected = self.extra.pop_first();
+                }
+            }
+            if retained < self.shown_overlays.len() {
+                self.discard_preview();
+            }
+        }
+        if self.selected.is_none() {
+            self.extra.clear();
+        }
+        if self
+            .focused
+            .is_some_and(|id| self.p.media(id).is_err() && self.p.position(id).is_none())
+        {
+            self.focused = None;
+        }
+    }
+
+    pub(super) fn choose(&mut self, ids: Vec<Id>, jump: bool) {
+        self.rail.lost_selection = false;
+        self.rail.layer_focus = None;
         let mut it = ids.into_iter();
         self.extra.clear();
         if let Some(id) = it.next() {
@@ -51,6 +144,8 @@ impl Editor {
 
     pub(super) fn extend_selection(&mut self, id: Id, range: bool) {
         self.pause();
+        self.rail.lost_selection = false;
+        self.rail.layer_focus = None;
         if range && let Some(anchor) = self.selected {
             let mut row = if self.p.clips.iter().any(|c| c.id == anchor) {
                 self.p
@@ -60,7 +155,18 @@ impl Editor {
             } else if self.p.sounds.iter().any(|a| a.id == anchor) {
                 self.p.sounds.iter().map(|a| (a.at_ms, a.id)).collect()
             } else {
-                self.p.overlays.iter().map(|o| (o.at_ms, o.id)).collect()
+                let layer = self
+                    .p
+                    .overlays
+                    .iter()
+                    .find(|o| o.id == anchor)
+                    .map(|o| o.layer_id);
+                self.p
+                    .overlays
+                    .iter()
+                    .filter(|o| Some(o.layer_id) == layer)
+                    .map(|o| (o.at_ms, o.id))
+                    .collect()
             };
             row.sort_by_key(|e| e.0);
             if let (Some(a), Some(b)) = (
@@ -86,7 +192,18 @@ impl Editor {
     }
 
     pub(super) fn can_edit(&self, action: Action) -> bool {
+        if matches!(action, Action::Cut | Action::Delete | Action::PasteGrade)
+            && self.p.layers.iter().any(|l| l.locked)
+            && self
+                .p
+                .overlays
+                .iter()
+                .any(|o| self.is_selected(o.id) && self.p.layer(o.layer_id).is_ok_and(|l| l.locked))
+        {
+            return false;
+        }
         match action {
+            Action::Clear => self.selected.is_some() || self.rail.layer_focus.is_some(),
             Action::SelectAll => {
                 !self.p.clips.is_empty() || !self.p.overlays.is_empty() || !self.p.sounds.is_empty()
             }
@@ -115,13 +232,20 @@ impl Editor {
         let n = ids.len();
         match action {
             Action::SelectAll => {
+                let locked = self.p.locked_layers();
                 self.choose(
                     self.p
                         .clips
                         .iter()
                         .map(|c| c.id)
                         .chain(self.p.sounds.iter().map(|a| a.id))
-                        .chain(self.p.overlays.iter().map(|o| o.id))
+                        .chain(
+                            self.p
+                                .overlays
+                                .iter()
+                                .filter(|o| !locked.contains(&o.layer_id))
+                                .map(|o| o.id),
+                        )
                         .collect(),
                     false,
                 );
@@ -142,7 +266,9 @@ impl Editor {
                 self.clipboard.saved = Some(bundle);
                 #[cfg(all(feature = "ui-test", not(windows)))]
                 let test = self.test.folder.is_some();
-                #[cfg(any(not(feature = "ui-test"), windows))]
+                #[cfg(all(feature = "ui-test", windows))]
+                let test = self.layer_test.is_some();
+                #[cfg(not(feature = "ui-test"))]
                 let test = false;
                 if !test {
                     self.ctx.copy_text(self.clipboard.marker.clone());
@@ -155,14 +281,15 @@ impl Editor {
             }
             Action::Duplicate | Action::Paste => {
                 let created = if matches!(action, Action::Duplicate) {
-                    Bundle::capture(&self.p, &ids)?.paste_in_editor(&mut self.p, None)?
+                    Bundle::capture(&self.p, &ids)?.paste_in_editor(&mut self.p, None, None)?
                 } else {
+                    let target = self.layer_for_insert();
                     let bundle = self
                         .clipboard
                         .saved
                         .as_ref()
                         .context(tr("Kopier et klipp først", "Copy a clip first"))?;
-                    bundle.paste_in_editor(&mut self.p, Some(self.head))?
+                    bundle.paste_in_editor(&mut self.p, Some(self.head), target)?
                 };
                 self.choose(created, true);
                 self.change(true);
@@ -204,13 +331,7 @@ impl Editor {
             !self.p.clips.is_empty(),
             tr("Legg til video før tekst", "Add video before a title")
         );
-        self.pause();
-        let at = self.insert_at();
-        let duration = (self.p.duration() - at).clamp(1, 3000);
-        let id = self.p.add_overlay(None, Some(text.into()), at, duration);
-        self.select(id, true);
-        self.change(true);
-        Ok(())
+        self.insert_text(text)
     }
 
     // egui-winit translates native ⌘X, ⌘C and ⌘V into dedicated events.

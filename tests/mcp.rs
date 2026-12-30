@@ -46,6 +46,19 @@ fn init(s: &mut Server) -> Result<()> {
         .find(|t| t["name"] == "analyze_music")
         .expect("analyze_music");
     assert_eq!(music["annotations"]["readOnlyHint"], true);
+    let timeline = tools.iter().find(|t| t["name"] == "edit_timeline").unwrap();
+    let grade = timeline["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["properties"]["op"]["const"] == "grade")
+        .unwrap();
+    assert!(
+        grade["description"]
+            .as_str()
+            .unwrap()
+            .contains("unlocked video layers")
+    );
     assert_eq!(tools.len(), 31);
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
@@ -138,6 +151,115 @@ fn edits_are_atomic_and_revisioned_across_clients() -> Result<()> {
         call(&mut s, "get_project", file)["project"]["overlays"],
         json!([])
     );
+    Ok(())
+}
+
+#[test]
+fn layer_edits_use_the_same_stack_as_the_editor_and_obey_locks() -> Result<()> {
+    use fjordcut::{model::Project, store::Store};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("Lag.fjord");
+    let mut expected = Project::new("Lag");
+    let bottom = expected.layers[0].id;
+    Store::new(&path)?.create(expected.clone())?;
+    let mut s = Server::new(dir.path())?;
+    init(&mut s)?;
+    let edit = |s: &mut Server, revision: u64, edits: Value| {
+        call(
+            s,
+            "edit_timeline",
+            json!({"project":"Lag.fjord", "revision":revision, "edits":edits}),
+        )
+    };
+    let top = expected.add_layer();
+    expected.rename_layer(top, "Skilt")?;
+    let result = edit(&mut s, 1, json!([{"op":"add_layer","name":"Skilt"}]));
+    assert_eq!(result["created_ids_by_edit"], json!([top]));
+    let a = expected.add_overlay_to(top, None, Some("Øya".into()), 400, 2000)?;
+    let b = expected.add_overlay_to(bottom, None, Some("Havn".into()), 20, 500)?;
+    expected.lock_layer(top, true)?;
+    let result = edit(
+        &mut s,
+        2,
+        json!([
+            {"op":"add_overlay","layer_id":top,"text":"Øya","at_ms":400,"duration_ms":2000},
+            {"op":"add_overlay","layer_id":bottom,"text":"Havn","at_ms":20,"duration_ms":500},
+            {"op":"set_layer","layer_id":top,"locked":true}
+        ]),
+    );
+    assert_eq!(result["created_ids_by_edit"], json!([a, b, null]));
+    assert_eq!(Store::new(&path)?.load()?.project, expected);
+    let rows = call(
+        &mut s,
+        "get_project",
+        json!({"project":"Lag.fjord","track":"layers","offset":1}),
+    );
+    assert_eq!(rows["layers"], json!([expected.layer(top)?]));
+    let blocked = edit(
+        &mut s,
+        3,
+        json!([
+            {"op":"copy", "ids":[b]},
+            {"op":"paste", "at_ms":0, "layer_id":top}
+        ]),
+    );
+    assert!(blocked["error"].is_string());
+    for op in [
+        json!({"op":"remove","id":a}),
+        json!({"op":"move","id":a,"at_ms":50}),
+        json!({"op":"split","id":a,"at_ms":500}),
+        json!({"op":"overlay","id":a,"text":"Locked"}),
+        json!({"op":"move_to_layer","id":b,"layer_id":top}),
+        json!({"op":"move_layer","layer_id":top,"index":0}),
+        json!({"op":"remove_layer","layer_id":top}),
+        json!({"op":"add_overlay","layer_id":99,"text":"?","at_ms":0,"duration_ms":100}),
+    ] {
+        let failed = edit(&mut s, 3, json!([{"op":"add_layer"}, op]));
+        assert!(failed["error"].is_string(), "{op}");
+    }
+    assert_eq!(Store::new(&path)?.load()?.project, expected);
+    let moved = edit(
+        &mut s,
+        3,
+        json!([
+            {"op":"set_layer","layer_id":top,"locked":false},
+            {"op":"move_layer","layer_id":top,"index":0},
+            {"op":"move_to_layer","id":a,"layer_id":bottom},
+            {"op":"overlay","id":a,"layer":1},
+            {"op":"set_layer","layer_id":top,"name":"Tomt"}
+        ]),
+    );
+    assert_eq!(moved["revision"], 4);
+    expected.lock_layer(top, false)?;
+    expected.move_layer(top, 0)?;
+    expected.move_to_layer(a, bottom)?;
+    expected.reorder_overlay(a, 1)?;
+    expected.rename_layer(top, "Tomt")?;
+    assert_eq!(expected.overlays[1].id, a);
+    assert_eq!(Store::new(&path)?.load()?.project, expected);
+    edit(&mut s, 4, json!([{"op":"remove_layer","layer_id":bottom}]));
+    assert!(Store::new(&path)?.load()?.project.overlays.is_empty());
+    call(
+        &mut s,
+        "undo_redo",
+        json!({"project":"Lag.fjord","revision":5}),
+    );
+    assert_eq!(Store::new(&path)?.load()?.project, expected);
+    let pasted = edit(
+        &mut s,
+        6,
+        json!([
+            {"op":"copy", "ids":[a]},
+            {"op":"paste", "at_ms":0, "layer_id":top}
+        ]),
+    );
+    assert_eq!(pasted["revision"], 7, "{pasted}");
+    let copy = Store::new(&path)?.load()?.project;
+    assert_eq!(copy.layers, expected.layers);
+    assert_eq!(copy.overlays[0].text.as_deref(), Some("Øya"));
+    assert_eq!(copy.overlays[0].at_ms, 0);
+    assert_eq!(copy.overlays[0].layer_id, top);
+    assert_eq!(&copy.overlays[1..], expected.overlays.as_slice());
     Ok(())
 }
 

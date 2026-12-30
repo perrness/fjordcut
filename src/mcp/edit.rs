@@ -53,8 +53,8 @@ pub(super) enum Edit {
     Copy { ids: Vec<Id> },
     /// Copy and remove. Undo restores the items.
     Cut { ids: Vec<Id> },
-    /// Insert copied items at a timeline time. Splits video if needed.
-    Paste { at_ms: Ms },
+    /// Insert copied items, splitting main video if needed. layer_id targets the first copied layer if visible. Hidden copies stay hidden.
+    Paste { at_ms: Ms, layer_id: Option<Id> },
     /// Duplicate after the selection. Keeps the clipboard.
     Duplicate { ids: Vec<Id> },
     /// Apply only the first copied clip's grade and LUT to target videos.
@@ -90,8 +90,24 @@ pub(super) enum Edit {
         fade_in_ms: Option<Ms>,
         fade_out_ms: Option<Ms>,
     },
-    /// Supply video (muted by default), image, GIF or text. Centre x/y in 0..1, width relative to canvas. offset_ms is source start for video/GIF.
+    /// Add an empty top layer. Layer IDs are separate from timeline item IDs.
+    AddLayer { name: Option<String> },
+    /// One change per operation. Read layer_id from get_project(track=layers).
+    SetLayer {
+        layer_id: Id,
+        name: Option<String>,
+        locked: Option<bool>,
+        hidden: Option<bool>,
+    },
+    /// Move a whole layer to its final zero-based index, back to front.
+    MoveLayer { layer_id: Id, index: usize },
+    /// Delete a layer and all of its items, retaining the original media.
+    RemoveLayer { layer_id: Id },
+    /// Move an existing overlay to a different layer without changing its timing.
+    MoveToLayer { id: Id, layer_id: Id },
+    /// Supply video (muted by default), image, GIF or text. Optional layer_id targets a row. Centre x/y in 0..1, width relative to canvas. offset_ms is source start for video/GIF.
     AddOverlay {
+        layer_id: Option<Id>,
         media: Option<Id>,
         text: Option<String>,
         at_ms: Ms,
@@ -139,7 +155,7 @@ pub(super) enum Edit {
     SavePreset { id: Id, name: String },
     /// Delete a named preset without changing shots that use it.
     DeletePreset { name: String },
-    /// id=0 applies to every clip and video layer. A look resets sliders but preserves the camera LUT. lut=0 clears it.
+    /// id=0 applies to main clips and unlocked video layers. A look resets sliders but preserves the camera LUT. lut=0 clears it.
     /// Exposure -3..3, contrast 0..2.5, saturation 0..3, vignette and lut_mix 0..1, other sliders -1..1.
     Grade {
         id: Id,
@@ -226,6 +242,13 @@ impl Edit {
         clipboard: &mut Option<Arc<Bundle>>,
         relative: bool,
     ) -> Result<Vec<Id>> {
+        if let Self::Move { id, .. }
+        | Self::Mix { id, .. }
+        | Self::Overlay { id, .. }
+        | Self::Grade { id, .. } = &self
+        {
+            p.check_unlocked(*id)?;
+        }
         let mut created = None;
         match self {
             Self::Append {
@@ -298,11 +321,11 @@ impl Edit {
                 *clipboard = Some(Arc::new(Bundle::capture(p, &ids)?));
                 p.remove_items(&ids)?;
             }
-            Self::Paste { at_ms } => {
+            Self::Paste { at_ms, layer_id } => {
                 return clipboard
                     .as_ref()
                     .context("Copy or cut first")?
-                    .paste(p, at_ms);
+                    .paste_to(p, at_ms, layer_id);
             }
             Self::Duplicate { ids } => return Bundle::capture(p, &ids)?.duplicate(p),
             Self::PasteGrade { ids } => clipboard
@@ -362,7 +385,29 @@ impl Edit {
                     assign!(a, volume, fade_in_ms, fade_out_ms);
                 }
             }
+            Self::AddLayer { name } => {
+                let layer_id = p.add_layer();
+                if let Some(name) = name {
+                    p.rename_layer(layer_id, &name)?;
+                }
+                created = Some(layer_id);
+            }
+            Self::SetLayer {
+                layer_id,
+                name,
+                locked,
+                hidden,
+            } => match (name, locked, hidden) {
+                (Some(name), None, None) => p.rename_layer(layer_id, &name)?,
+                (None, Some(locked), None) => p.lock_layer(layer_id, locked)?,
+                (None, None, Some(hidden)) => p.hide_layer(layer_id, hidden)?,
+                _ => bail!("Set one of name, locked or hidden"),
+            },
+            Self::MoveLayer { layer_id, index } => p.move_layer(layer_id, index)?,
+            Self::RemoveLayer { layer_id } => p.remove_layer(layer_id)?,
+            Self::MoveToLayer { id, layer_id } => p.move_to_layer(id, layer_id)?,
             Self::AddOverlay {
+                layer_id,
                 media,
                 text,
                 at_ms,
@@ -377,8 +422,13 @@ impl Edit {
                 fade_in_ms,
                 fade_out_ms,
             } => {
-                created = Some(p.add_overlay(media, text, at_ms, duration_ms));
-                let o = p.overlays.last_mut().unwrap();
+                let id = if let Some(layer_id) = layer_id {
+                    p.add_overlay_to(layer_id, media, text, at_ms, duration_ms)?
+                } else {
+                    p.add_overlay(media, text, at_ms, duration_ms)
+                };
+                created = Some(id);
+                let o = p.overlays.iter_mut().find(|o| o.id == id).unwrap();
                 assign!(
                     o,
                     offset_ms,
@@ -430,9 +480,7 @@ impl Edit {
                     fade_out_ms
                 );
                 if let Some(to) = layer {
-                    ensure!(to < p.overlays.len(), tr("Ugyldig lag", "Invalid layer"));
-                    let current = p.overlays.remove(index);
-                    p.overlays.insert(to, current);
+                    p.reorder_overlay(id, to)?;
                 }
             }
             Self::Transform {
@@ -545,9 +593,11 @@ impl Edit {
                     ensure!(start <= last, "End clip precedes start");
                     start..last + 1
                 };
+                let locked = p.locked_layers();
                 let layers = p
                     .overlays
                     .iter_mut()
+                    .filter(|o| !locked.contains(&o.layer_id))
                     .filter(|o| (id == 0 || o.id == id) && media.is_none_or(|m| Some(m) == o.media))
                     .filter_map(|o| o.grade.as_mut());
                 for g in p.clips[range]

@@ -16,15 +16,14 @@ pub(super) struct Transport {
 
 impl Editor {
     fn can_play_scene(&mut self) -> bool {
-        if !self.loading
-            && !self.shown
-            && let Some(error) = self.preview_error.clone()
-        {
-            self.pause();
-            self.error(error);
-            return false;
+        if self.shown || self.loading {
+            return true;
         }
-        true
+        self.pause();
+        if let Some(error) = self.preview_error.clone() {
+            self.error(error);
+        }
+        false
     }
 
     // A file can be replaced while the prepared scene is paused. Check
@@ -71,7 +70,9 @@ impl Editor {
                 return;
             }
             self.playing = true;
-            self.player.rate(speed);
+            if self.shown {
+                self.player.rate(speed);
+            }
         } else {
             self.pause();
             if !self.can_play_scene() {
@@ -116,7 +117,9 @@ impl Editor {
         self.rail.follow = true;
         self.playing = true;
         self.transport.range = Some((a, b, repeat));
-        self.player.play_until(b);
+        if self.shown {
+            self.player.play_until(b);
+        }
         self.notify(if repeat {
             tr(
                 "Gjenta utvalget   ·   K for å stoppe",

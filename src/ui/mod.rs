@@ -11,6 +11,9 @@ mod framing_test;
 mod grading;
 mod guide;
 mod inspector;
+#[cfg(feature = "ui-test")]
+mod layer_smoke;
+mod layers;
 mod library;
 mod markers;
 mod menus;
@@ -38,7 +41,7 @@ use crate::{
     library::{Category, Sort},
     media,
     model::*,
-    store::{Snapshot, Store},
+    store::{SharedItems, Snapshot, Store},
 };
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::{self, Context, Key, Rect, TextureHandle, TextureOptions, ViewportCommand};
@@ -104,6 +107,8 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
 #[derive(Clone, Copy, PartialEq)]
 enum Dialog {
     Catalog,
+    RenameLayer(Id),
+    DeleteLayer(Id),
     Export,
     Subtitles,
     Tracking,
@@ -125,11 +130,34 @@ enum Tab {
     Audio,
 }
 
+// A split leaves the original ID on the left piece, even when the right
+// piece has been moved to a hidden layer in the same edit.
+#[derive(PartialEq)]
+struct OverlaySpan {
+    media: Option<Id>,
+    at_ms: Ms,
+    duration_ms: Ms,
+    offset_ms: Ms,
+}
+
+impl From<&Overlay> for OverlaySpan {
+    fn from(o: &Overlay) -> Self {
+        Self {
+            media: o.media,
+            at_ms: o.at_ms,
+            duration_ms: o.duration_ms,
+            offset_ms: o.offset_ms,
+        }
+    }
+}
+
 struct Editor {
     #[cfg(feature = "ui-test")]
     test: smoke::Test,
     #[cfg(feature = "ui-test")]
     catalog_test: Option<catalog_test::Test>,
+    #[cfg(feature = "ui-test")]
+    layer_test: Option<layer_smoke::Case>,
     #[cfg(feature = "ui-test")]
     framing_test: Option<framing_test::Test>,
     ctx: Context,
@@ -143,6 +171,7 @@ struct Editor {
     revision: u64,
     can_undo: bool,
     can_redo: bool,
+    history_keys: Vec<u64>,
     saved_inode: u64,
     saved_file_id: u64,
     saved_project: Option<Project>,
@@ -161,6 +190,7 @@ struct Editor {
     transport: transport::Transport,
     search_requested: bool,
     shown: bool,
+    shown_overlays: HashMap<Id, OverlaySpan>,
     loading: bool,
     load_started: Instant,
     preview_error: Option<String>,
@@ -185,7 +215,7 @@ struct Editor {
     color_panel: grading::ColorPanel,
     scopes: scopes::Panel,
     focused: Option<Id>,
-    library_click: Option<(Id, Ms)>,
+    library_click: Option<library::LibraryInsert>,
     query: String,
     category: Category,
     sort: Sort,
@@ -310,6 +340,8 @@ impl Editor {
             #[cfg(feature = "ui-test")]
             catalog_test: catalog_test::Test::new(),
             #[cfg(feature = "ui-test")]
+            layer_test: layer_smoke::Case::new(),
+            #[cfg(feature = "ui-test")]
             framing_test: framing_test::Test::new(),
             ctx: ctx.clone(),
             #[cfg(not(windows))]
@@ -322,6 +354,7 @@ impl Editor {
             revision: 0,
             can_undo: false,
             can_redo: false,
+            history_keys: vec![],
             saved_inode: 0,
             saved_file_id: 0,
             saved_project: None,
@@ -340,6 +373,7 @@ impl Editor {
             transport: Default::default(),
             search_requested: false,
             shown: false,
+            shown_overlays: HashMap::new(),
             loading: false,
             load_started: Instant::now(),
             preview_error: None,
@@ -467,14 +501,9 @@ impl Editor {
         self.remember_position(true);
         self.music = None;
         self.catalog = None;
-        self.player.load(None, 0, None);
-        self.playing = false;
-        self.transport = Default::default();
+        self.discard_preview();
         self.search_requested = false;
-        self.shown = false;
-        self.head = 0;
         self.trim_source = None;
-        self.rail = Default::default();
         self.thumbs.clear();
         self.waves.clear();
         self.asked.clear();
@@ -487,7 +516,6 @@ impl Editor {
         self.category = Category::All;
         self.query.clear();
         self.focused = None;
-        self.selected = None;
         self.bypass = false;
         self.tab = Tab::Grade;
         self.color_panel = Default::default();
@@ -505,7 +533,8 @@ impl Editor {
         self.show_links = false;
         self.root = store.path.parent().unwrap().into();
         self.store = Some(store);
-        self.accept(snap, true);
+        self.history_keys.clear();
+        self.open_timeline(snap);
         self.restore_position();
         if let Some(folder) = connected {
             self.root = folder;
@@ -513,12 +542,33 @@ impl Editor {
         self.remember();
     }
 
+    // Initialise the selection before restoring any saved playhead position.
+    fn open_timeline(&mut self, snap: Snapshot) {
+        self.head = 0;
+        self.rail = Default::default();
+        self.selected = None;
+        self.accept(snap, true);
+        self.select_at(0);
+    }
+
     fn accept(&mut self, snap: Snapshot, refresh: bool) {
         if self.agents.run.is_none() {
             self.agents.clear_outcome();
         }
+        let previous_layer = refresh.then(|| self.selected_layer()).flatten();
+        let follow_main = refresh
+            && previous_layer.is_none()
+            && self
+                .selected
+                .is_some_and(|id| self.same_main_frame(&snap.project, id));
+        let shared = if refresh && (self.revision < snap.revision || self.p == snap.project) {
+            snap.shared_items(&self.history_keys)
+        } else {
+            SharedItems::Unknown
+        };
+        self.history_keys = snap.history_keys();
         self.saved_project = Some(snap.project.clone());
-        self.p = snap.project;
+        let previous = std::mem::replace(&mut self.p, snap.project);
         self.revision = snap.revision;
         self.can_undo = snap.can_undo;
         self.can_redo = snap.can_redo;
@@ -530,17 +580,26 @@ impl Editor {
             // Request a fresh picture while keeping the draft and the pin.
             self.review.pending = None;
             self.library_click = None;
+            self.rail.reveal_layer = None;
             self.caption = None;
-            self.extra.clear();
             self.head = self.head.min(self.p.duration());
-            if self.selected.is_none_or(|id| self.p.position(id).is_none()) {
-                self.selected = self.p.clip_at(self.head).map(|(_, c)| c.id);
+            // Undo and external edits must respect an empty selection.
+            let had_target = self.selected.is_some() || previous_layer.is_some();
+            self.reconcile_items(Some(&previous), shared);
+            if had_target && self.selected.is_none() {
+                // A new branch may reuse even an empty layer's ID and name.
+                self.rail.layer_focus =
+                    previous_layer.filter(|&id| shared.keeps_layer(id) && self.p.layer(id).is_ok());
+                self.rail.lost_selection =
+                    self.rail.layer_focus.is_none() && !self.p.clips.is_empty();
             }
-            if self
-                .focused
-                .is_some_and(|id| self.p.media(id).is_err() && self.p.position(id).is_none())
+            // Follow the same source frame, or select the first clip on a
+            // previously empty timeline. A surviving layer takes priority.
+            if self.selected.is_none()
+                && self.rail.layer_focus.is_none()
+                && (follow_main || previous.clips.is_empty())
             {
-                self.focused = None;
+                self.select_at(self.head);
             }
             self.cache_media();
             self.refresh();
@@ -760,7 +819,14 @@ impl Editor {
 
     fn reload_conflict(&mut self) -> Result<()> {
         if let Some(store) = &self.store {
-            self.accept(store.load()?, true);
+            let disk = store.load()?;
+            self.discard_preview();
+            self.accept(disk, true);
+            // Both writers can allocate the same IDs after the last save.
+            // Even a first clip on disk must not inherit the discarded edit.
+            self.choose(vec![], false);
+            self.apply_lut_to = None;
+            self.rail.lost_selection = !self.p.clips.is_empty();
         }
         self.dialog = None;
         self.resume_feedback();
@@ -856,7 +922,11 @@ impl Editor {
         if self.store.is_none() && !self.create(false, files[0].parent())? {
             return Ok(());
         }
-        self.apply_lut_to = if lut { self.selected } else { None };
+        self.apply_lut_to = if lut {
+            Some(self.grade_target(self.displayed_at())?)
+        } else {
+            None
+        };
         self.importing = true;
         self.load_started = Instant::now();
         self.workers.import(files);
@@ -890,12 +960,15 @@ impl Editor {
                                 self.player.rate(self.transport.rate);
                             }
                             self.shown = true;
+                            self.shown_overlays = self
+                                .p
+                                .visible_overlays()
+                                .map(|o| (o.id, OverlaySpan::from(o)))
+                                .collect();
                             self.preview_error = None;
                         }
                         Err(e) => {
-                            self.pause();
-                            self.player.load(None, 0, None);
-                            self.shown = false;
+                            self.discard_preview();
                             self.preview_error = Some(format!("{e:#}"));
                         }
                     }
@@ -1054,11 +1127,33 @@ impl Editor {
     }
 
     fn change(&mut self, preview: bool) {
+        self.retain_layer_focus();
         self.dirty = true;
         self.changed_at = Instant::now();
         if preview {
             self.refresh();
         }
+    }
+
+    fn discard_preview(&mut self) {
+        self.shown = false;
+        self.shown_overlays.clear();
+        self.pause();
+        self.player.load(None, 0, None);
+    }
+
+    fn preview_lost_content(&self) -> bool {
+        if self.shown_overlays.is_empty() {
+            return false;
+        }
+        // A local timing drag can keep the current frame on screen while
+        // scrubbing. A hidden or removed item must always drop the scene.
+        let retained = self.p.visible_overlays().filter(|o| {
+            self.shown_overlays
+                .get(&o.id)
+                .is_some_and(|shown| self.rail.engaged() || *shown == OverlaySpan::from(*o))
+        });
+        retained.count() < self.shown_overlays.len()
     }
 
     fn refresh(&mut self) {
@@ -1072,10 +1167,10 @@ impl Editor {
             self.load_started = Instant::now();
         }
         self.loading = !self.p.clips.is_empty();
-        if !self.loading {
-            self.shown = false;
-            self.pause();
-            self.player.load(None, 0, None);
+        // Keep live grading smooth, but never let playback, seeking or
+        // shortcuts reuse a scene with newly hidden or deleted material.
+        if !self.loading || self.preview_lost_content() {
+            self.discard_preview();
         }
         self.preview_error = None;
     }
@@ -1114,7 +1209,9 @@ impl Editor {
             return;
         }
         self.playing = true;
-        self.player.play_until(self.p.duration());
+        if self.shown {
+            self.player.play_until(self.p.duration());
+        }
     }
 
     fn seek(&mut self, at: Ms, exact: bool) {
@@ -1136,7 +1233,24 @@ impl Editor {
         }
     }
 
+    fn displayed_at(&self) -> Ms {
+        self.head.min((self.p.duration() - 1).max(0))
+    }
+
+    // The inspector can follow an item without dropping the rest of a row.
+    fn make_primary(&mut self, id: Id) {
+        if self.extra.remove(&id) {
+            if let Some(previous) = self.selected.replace(id) {
+                self.extra.insert(previous);
+            }
+        } else if self.selected != Some(id) {
+            self.select(id, false);
+        }
+    }
+
     fn select(&mut self, id: Id, jump: bool) {
+        self.rail.lost_selection = false;
+        self.rail.layer_focus = None;
         self.extra.clear();
         self.selected = Some(id);
         self.focused = None;
@@ -1148,19 +1262,109 @@ impl Editor {
         }
     }
 
-    fn split(&mut self) {
-        self.pause();
-        let side_item = self
-            .selected
-            .filter(|id| self.extra.is_empty() && !self.p.clips.iter().any(|c| c.id == *id));
-        let result = if let Some(id) = side_item {
-            self.p
-                .check_item_music(id)
-                .and_then(|()| self.p.split_item(id, self.head))
-        } else {
-            self.p.split(self.head)
+    // At a cut the incoming item owns the frame. At an overlap the row
+    // selection alone cannot identify a single item to edit or annotate.
+    fn selected_layer_item_at(&self, row: Id, at: Ms) -> Result<Option<&Overlay>> {
+        let mut active = self.p.overlays.iter().filter(|o| {
+            o.layer_id == row
+                && (o.at_ms..o.at_ms + o.duration_ms).contains(&at)
+                && self.is_selected(o.id)
+        });
+        let item = active.next();
+        ensure!(
+            active.next().is_none(),
+            tr(
+                "Velg ett av elementene som overlapper",
+                "Select one of the overlapping items"
+            )
+        );
+        Ok(item)
+    }
+
+    // Commands on a whole layer need an unambiguous row. A selection
+    // without overlays keeps the normal main-track and audio behaviour.
+    fn common_layer(&self) -> Result<Option<Id>> {
+        let mut selected = self.p.overlays.iter().filter(|o| self.is_selected(o.id));
+        let Some(first) = selected.next() else {
+            return Ok(None);
         };
-        match result {
+        let row = first.layer_id;
+        ensure!(
+            selected.filter(|o| o.layer_id == row).count() == self.extra.len(),
+            tr("Velg elementer på ett lag", "Select items on one layer")
+        );
+        Ok(Some(row))
+    }
+
+    fn inspector_target(&self, at: Ms) -> Result<Option<Id>> {
+        if !self.extra.is_empty()
+            && let Some(row) = self.common_layer()?
+        {
+            return Ok(self.selected_layer_item_at(row, at)?.map(|o| o.id));
+        }
+        Ok(self.selected)
+    }
+
+    // The color shortcuts, camera LUT import and library must all address
+    // the same video. A layer without a unique video must never grade main.
+    fn grade_target(&self, at: Ms) -> Result<Id> {
+        let pick = tr("Velg et videoklipp", "Select a video clip");
+        let selected = self.inspector_target(at)?;
+        let target = if self.selected_layer().is_some() || self.rail.lost_selection {
+            selected
+        } else {
+            selected
+                .filter(|&id| self.p.grade(id).is_some())
+                .or_else(|| self.p.clip_at(at).map(|(_, c)| c.id))
+        }
+        .context(pick)?;
+        self.p.check_unlocked(target)?;
+        ensure!(self.p.grade(target).is_some(), pick);
+        Ok(target)
+    }
+
+    fn split_target(&self) -> Option<Id> {
+        if self.p.clips.is_empty()
+            || self.rail.layer_focus.is_some()
+            || (self.rail.lost_selection && self.selected.is_none())
+        {
+            return None;
+        }
+        let main = || self.p.clip_at(self.head).map(|(_, clip)| clip.id);
+        if self.selected.is_none() || self.p.clips.iter().any(|c| self.is_selected(c.id)) {
+            return main();
+        }
+        // Clicking a layer name selects its contents. Never fall back to
+        // splitting the main video when this selection has no unique cut.
+        let Some(row) = self.common_layer().ok()? else {
+            // Only sound is selected. Keep the single-clip audio shortcut.
+            return if self.extra.is_empty() {
+                self.selected
+            } else {
+                main()
+            };
+        };
+        if self.p.layer(row).ok()?.locked {
+            return None;
+        }
+        let item = self.selected_layer_item_at(row, self.head).ok()??;
+        (item.at_ms < self.head).then_some(item.id)
+    }
+
+    fn can_split(&self) -> bool {
+        self.split_target().is_some()
+    }
+
+    fn split(&mut self) {
+        let Some(target) = self.split_target() else {
+            return;
+        };
+        self.pause();
+        match self
+            .p
+            .check_item_music(target)
+            .and_then(|()| self.p.split_item(target, self.head))
+        {
             Ok(id) => {
                 self.select(id, false);
                 self.change(true);
@@ -1173,24 +1377,39 @@ impl Editor {
         if self.selected.is_some() {
             self.pause();
             let ids = self.selection();
+            let layer = self.selected_layer();
             if self.p.remove_items(&ids).is_ok() {
-                self.extra.clear();
                 self.head = self.head.min((self.p.duration() - 1).max(0));
-                self.selected = self.p.clip_at(self.head).map(|(_, c)| c.id);
+                if let Some(row) = layer {
+                    // Deleting a layer's contents leaves the empty row as
+                    // the target. A repeated Delete must not hit main video.
+                    self.focus_layer(row);
+                } else {
+                    self.extra.clear();
+                    self.selected = self.p.clip_at(self.head).map(|(_, c)| c.id);
+                }
                 self.change(true);
             }
         }
     }
 
     fn add_text(&mut self) {
+        self.perform(|s| s.insert_text(tr("Ny tittel", "New title")));
+    }
+
+    fn insert_text(&mut self, text: &str) -> Result<()> {
         self.pause();
         let at = self.insert_at();
         let len = (self.p.duration() - at).clamp(1, 3000);
-        let id = self
-            .p
-            .add_overlay(None, Some(tr("Ny tittel", "New title").into()), at, len);
+        let id = if let Some(layer) = self.layer_for_insert() {
+            self.p
+                .add_overlay_to(layer, None, Some(text.into()), at, len)?
+        } else {
+            self.p.add_overlay(None, Some(text.into()), at, len)
+        };
         self.select(id, true);
         self.change(true);
+        Ok(())
     }
 
     fn insert_at(&self) -> Ms {
@@ -1211,6 +1430,7 @@ impl Editor {
 
     fn keys(&mut self, ctx: &Context) {
         if self.rail.engaged()
+            || egui::DragAndDrop::has_any_payload(ctx)
             || self.trim_source.is_some()
             || ctx.wants_keyboard_input()
             || self.dialog.is_some()
@@ -1345,29 +1565,23 @@ impl Editor {
                 self.tab = match (mods.shift, n) {
                     (false, 1) => Tab::Picture,
                     (false, 2) => Tab::Audio,
-                    (false, 0) => Tab::Grade,
                     _ => {
-                        self.color_panel.page = [
-                            grading::Page::Basic,
-                            grading::Page::Wheels,
-                            grading::Page::Curves,
-                            grading::Page::Presets,
-                        ][n];
+                        let target = match self.grade_target(self.displayed_at()) {
+                            Ok(id) => id,
+                            Err(e) => return self.error(e),
+                        };
+                        self.make_primary(target);
+                        if mods.shift || n == 3 {
+                            self.color_panel.page = [
+                                grading::Page::Basic,
+                                grading::Page::Wheels,
+                                grading::Page::Curves,
+                                grading::Page::Presets,
+                            ][n];
+                        }
                         Tab::Grade
                     }
                 };
-                if self.tab == Tab::Grade
-                    && !self.selected.is_some_and(|id| {
-                        self.p.clips.iter().any(|c| c.id == id)
-                            || self
-                                .p
-                                .overlays
-                                .iter()
-                                .any(|o| o.id == id && o.grade.is_some())
-                    })
-                {
-                    self.select_at(self.head);
-                }
             }
             if pressed(Key::R) {
                 self.perform(|s| s.show_feedback(None, mods.shift));
@@ -1408,7 +1622,7 @@ impl Editor {
             }
         }
         if pressed(Key::Delete) || pressed(Key::Backspace) {
-            self.delete();
+            self.edit_action(edit::Action::Delete);
         }
         if pressed(Key::Escape) {
             self.extra.clear();
@@ -1486,6 +1700,7 @@ impl Editor {
             self.show_links = false;
             self.show_dialog(Dialog::Links);
         }
+        self.rail.start_drag(ctx, self.revision);
         self.keys(ctx);
         let files = ctx.input(|i| {
             i.raw
@@ -1500,8 +1715,7 @@ impl Editor {
         if self.shown
             && let Some(err) = self.player.error()
         {
-            self.shown = false;
-            self.pause();
+            self.discard_preview();
             self.preview_error = Some(err);
         }
         if self.playing {
@@ -1527,7 +1741,9 @@ impl eframe::App for Editor {
     fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
         self.menu_input(input);
         #[cfg(feature = "ui-test")]
-        if let Some(test) = &mut self.framing_test {
+        if self.layer_test.is_some() {
+            self.layer_input(_ctx, input);
+        } else if let Some(test) = &mut self.framing_test {
             test.input(_ctx, input, self.preview_rect);
         } else if let Some(test) = &mut self.catalog_test {
             test.input(_ctx, input);
@@ -1587,7 +1803,11 @@ impl eframe::App for Editor {
         #[cfg(not(windows))]
         self.update_menus(ctx);
         #[cfg(feature = "ui-test")]
-        if let Some(mut test) = self.framing_test.take() {
+        if self.layer_test.is_some() {
+            // Schedule the next synthetic pointer event during this frame.
+            // The idle editor can otherwise wait longer than a double-click.
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else if let Some(mut test) = self.framing_test.take() {
             self.test_mobile(ctx, &mut test);
             self.framing_test = Some(test);
         } else if let Some(mut test) = self.catalog_test.take() {

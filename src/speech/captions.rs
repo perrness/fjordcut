@@ -160,6 +160,13 @@ pub(super) fn add(
                 "Expand the range to include the entire existing subtitle."
             )
         );
+        for o in p
+            .overlays
+            .iter()
+            .filter(|o| o.subtitle && range.contains(&o.at_ms))
+        {
+            p.check_unlocked(o.id)?;
+        }
         p.overlays
             .retain(|o| !o.subtitle || !range.contains(&o.at_ms));
     }
@@ -342,6 +349,11 @@ mod tests {
         assert!(add(&mut p, &new, &(0..1200), false).is_err());
         assert!(add(&mut p, &new, &(0..1150), true).is_err());
         assert_eq!(add(&mut p, &[], &(0..4500), true)?, None);
+        assert_eq!(p, original);
+        let row = p.overlays[1].layer_id;
+        p.lock_layer(row, true)?;
+        assert!(add(&mut p, &new, &(0..1200), true).is_err());
+        p.lock_layer(row, false)?;
         assert_eq!(p, original);
         let id = add(&mut p, &new, &(0..1200), true)?;
         assert_eq!(p.overlays.len(), 3);

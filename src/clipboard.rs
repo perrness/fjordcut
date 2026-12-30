@@ -10,6 +10,7 @@ pub struct Bundle {
     clips: Vec<Clip>,
     sounds: Vec<Sound>,
     overlays: Vec<Overlay>,
+    hidden_layers: HashSet<Id>,
     media: Vec<Media>,
     start: Ms,
     after: Ms,
@@ -81,6 +82,7 @@ impl Project {
 
     pub fn remove_items(&mut self, ids: &[Id]) -> Result<()> {
         let set = selection(ids)?;
+        self.check_selection(&set)?;
         let count = self.clips.iter().filter(|c| set.contains(&c.id)).count()
             + self.sounds.iter().filter(|a| set.contains(&a.id)).count()
             + self.overlays.iter().filter(|o| set.contains(&o.id)).count();
@@ -143,6 +145,7 @@ impl Bundle {
             clips,
             sounds,
             overlays,
+            hidden_layers: p.hidden_layers(),
             media,
             start,
             after,
@@ -157,8 +160,13 @@ impl Bundle {
         self.start
     }
 
-    pub(crate) fn paste_in_editor(&self, p: &mut Project, at: Option<Ms>) -> Result<Vec<Id>> {
-        let (next, ids) = self.pasted(p, at.unwrap_or_else(|| self.duplicate_at(p)))?;
+    pub(crate) fn paste_in_editor(
+        &self,
+        p: &mut Project,
+        at: Option<Ms>,
+        target: Option<Id>,
+    ) -> Result<Vec<Id>> {
+        let (next, ids) = self.pasted(p, at.unwrap_or_else(|| self.duplicate_at(p)), target)?;
         // Either library can supply the credit. Check the mapped sources
         // before changing the editor state, including unsaved edits.
         next.check_placements(&p.sounds)?;
@@ -170,12 +178,18 @@ impl Bundle {
     // choices. Video ripples, sound and graphics already in the film stay
     // at their timeline times. A failure leaves the destination untouched.
     pub fn paste(&self, p: &mut Project, at: Ms) -> Result<Vec<Id>> {
-        let (next, ids) = self.pasted(p, at)?;
+        self.paste_to(p, at, None)
+    }
+
+    /// The selected track anchors the first copied group. Hidden groups
+    /// always keep their own hidden track, even with a visible target.
+    pub fn paste_to(&self, p: &mut Project, at: Ms, target: Option<Id>) -> Result<Vec<Id>> {
+        let (next, ids) = self.pasted(p, at, target)?;
         *p = next;
         Ok(ids)
     }
 
-    fn pasted(&self, p: &Project, at: Ms) -> Result<(Project, Vec<Id>)> {
+    fn pasted(&self, p: &Project, at: Ms, target: Option<Id>) -> Result<(Project, Vec<Id>)> {
         let end = p.duration();
         ensure!(
             (0..=end).contains(&at) && (!self.clips.is_empty() || at < end || end == 0),
@@ -185,6 +199,9 @@ impl Bundle {
             )
         );
         let mut next = p.clone();
+        if let Some(row) = target {
+            next.editable_layer(row)?;
+        }
         let mut ids = Vec::new();
         let mut mapping = HashMap::new();
         for m in &self.media {
@@ -229,21 +246,42 @@ impl Bundle {
             a.at_ms += at - self.start;
             next.sounds.push(a);
         }
-        for mut o in self.overlays.iter().cloned() {
-            o.id = next.id();
-            ids.push(o.id);
-            o.media = o.media.map(lookup).transpose()?;
-            if let Some(g) = &mut o.grade {
-                g.lut = g.lut.map(lookup).transpose()?;
+        // Items arrive in paint order, grouped by source layer. Map each
+        // group once, even when adjacent clips would fit on the same row.
+        for (index, group) in self
+            .overlays
+            .chunk_by(|a, b| a.layer_id == b.layer_id)
+            .enumerate()
+        {
+            let mut items = group.to_vec();
+            for o in &mut items {
+                o.media = o.media.map(lookup).transpose()?;
+                if let Some(g) = &mut o.grade {
+                    g.lut = g.lut.map(lookup).transpose()?;
+                }
+                o.at_ms += at - self.start;
             }
-            o.at_ms += at - self.start;
-            next.overlays.push(o);
+            let first = &items[0];
+            let text = first.text.is_some();
+            // A hidden group needs its own row. Reusing a destination
+            // row would also hide unrelated items already on it.
+            let row = if self.hidden_layers.contains(&first.layer_id) {
+                let row = next.new_layer(text);
+                next.hide_layer(row, true)?;
+                row
+            } else if index == 0 {
+                target.unwrap_or_else(|| next.insertion_layer(text, first.at_ms, first.duration_ms))
+            } else {
+                next.new_layer(text)
+            };
+            ids.extend(next.copy_overlays(items, row)?);
         }
         next.validate()?;
         #[cfg(windows)]
         if self.overlays.len() > 1 {
-            let first = next.overlays.len() - self.overlays.len();
-            crate::media::windows::place_layers(&mut next, |index, _| index >= first);
+            // A paste into a lower track interleaves new and existing items.
+            let pasted: HashSet<_> = ids.iter().copied().collect();
+            crate::media::windows::place_layers(&mut next, |item, _| pasted.contains(&item));
         }
         Ok((next, ids))
     }
@@ -264,6 +302,7 @@ impl Bundle {
 
     pub fn paste_grade(&self, p: &mut Project, ids: &[Id]) -> Result<()> {
         let targets = selection(ids)?;
+        p.check_selection(&targets)?;
         let mut grade = self
             .clips
             .first()

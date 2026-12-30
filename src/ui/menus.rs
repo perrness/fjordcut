@@ -51,6 +51,9 @@ const TEXT: u64 = 64;
 const CLIPBOARD: u64 = 128;
 const GRADE: u64 = 256;
 const ALL: u64 = 512;
+const EDITABLE: u64 = 1024;
+const SPLIT: u64 = 2048;
+const CLEAR: u64 = 4096;
 
 fn descriptors() -> serde_json::Value {
     let file = tr("Arkiv", "File");
@@ -112,7 +115,7 @@ fn descriptors() -> serde_json::Value {
                 [tr("Angre", "Undo"), "undo", "z", UNDO | TEXT, 0],
                 [tr("Gjør om", "Redo"), "redo", "z", REDO | TEXT, 1],
                 [],
-                [tr("Klipp ut", "Cut"), "cut", "x", SELECTED | TEXT, 0],
+                [tr("Klipp ut", "Cut"), "cut", "x", EDITABLE | TEXT, 0],
                 [tr("Kopier", "Copy"), "copy", "c", SELECTED | TEXT, 0],
                 [tr("Lim inn", "Paste"), "paste", "v", CLIPBOARD | TEXT, 0],
                 [
@@ -130,14 +133,14 @@ fn descriptors() -> serde_json::Value {
                     MOVIE,
                     1
                 ],
-                [tr("Slett", "Delete"), "delete", "", SELECTED, 0],
+                [tr("Slett", "Delete"), "delete", "", EDITABLE, 0],
                 [],
                 [tr("Marker alt", "Select All"), "all", "a", ALL | TEXT, 0],
                 [
                     tr("Fjern markering", "Deselect All"),
                     "clear",
                     "a",
-                    SELECTED,
+                    CLEAR,
                     1
                 ]
             ]
@@ -149,7 +152,7 @@ fn descriptors() -> serde_json::Value {
                     tr("Del ved spillehodet", "Split at Playhead"),
                     "split",
                     "b",
-                    MOVIE,
+                    SPLIT,
                     0
                 ],
                 [
@@ -305,8 +308,17 @@ impl Editor {
                 if self.can_edit(Action::PasteGrade) {
                     flags |= GRADE;
                 }
+                if self.can_edit(Action::Delete) {
+                    flags |= EDITABLE;
+                }
+                if self.can_split() {
+                    flags |= SPLIT;
+                }
                 if self.selected.is_some() {
                     flags |= SELECTED;
+                }
+                if self.can_edit(Action::Clear) {
+                    flags |= CLEAR;
                 }
                 if self.can_undo || self.dirty {
                     flags |= UNDO;

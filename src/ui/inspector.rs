@@ -54,6 +54,11 @@ pub(super) fn slider<T: emath::Numeric>(
         SOFT,
     );
     let rail = inside(r, 87., 2., r.width() - 147., 22.);
+    #[cfg(feature = "ui-test")]
+    if name == tr("Vannrett", "Horizontal") {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(Id::new("horizontal"), rail));
+    }
     let hit = ui
         .interact(
             rail.expand2(vec2(4., 0.)),
@@ -202,7 +207,7 @@ impl Editor {
         ui.painter().rect_filled(r, 0, PANEL);
         let mut title = tr("Egenskaper", "Inspector").to_string();
         let mut cat = Category::All;
-        let Some(id) = self.selected else {
+        let Ok(Some(id)) = self.inspector_target(self.displayed_at()) else {
             let x = r.center().x;
             let y = r.center().y;
             icon(ui, pos2(x, y - 34.), i::SLIDERS_HORIZONTAL, 34., MUTED);
@@ -218,10 +223,17 @@ impl Editor {
                 ui,
                 pos2(x, y + 32.),
                 Align2::CENTER_CENTER,
-                tr(
-                    "Klikk på et spor for å redigere.",
-                    "Click a track to edit it.",
-                ),
+                if self.extra.is_empty() {
+                    tr(
+                        "Klikk på et spor for å redigere.",
+                        "Click a track to edit it.",
+                    )
+                } else {
+                    tr(
+                        "Klikk på ett element i utvalget.",
+                        "Click one item in the selection.",
+                    )
+                },
                 body(13.),
                 SUB,
             );
@@ -274,13 +286,31 @@ impl Editor {
             bold(14.),
             MAIN,
         );
+        if self.p.item_locked(id) {
+            line(ui, header);
+            let lock = inside(r, 16., 60., r.width() - 32., 34.);
+            if action(
+                ui,
+                lock,
+                i::LOCK_SIMPLE,
+                tr("Lås opp lag", "Unlock layer"),
+                Btn::Soft,
+            )
+            .clicked()
+                && let Some(index) = overlay
+            {
+                let layer_id = self.p.overlays[index].layer_id;
+                self.perform(|s| s.layer_action(super::layers::LayerAction::Lock(layer_id, false)));
+            }
+            return;
+        }
         if tool(
             ui,
             inside(header, header.width() - 43., 7., 30., 30.),
             i::TRASH,
             tr("Fjern fra tidslinjen", "Remove from timeline"),
             false,
-            true,
+            self.can_edit(super::edit::Action::Delete),
         ) {
             self.delete();
             return;
@@ -434,8 +464,11 @@ impl Editor {
                             .add_enabled(index > 0, Button::new(tr("Flytt bak", "Send back")))
                             .clicked()
                         {
-                            self.p.overlays.swap(index, index - 1);
-                            self.change(true);
+                            self.perform(|s| {
+                                s.p.reorder_overlay(id, index - 1)?;
+                                s.change(true);
+                                Ok(())
+                            });
                         }
                         if ui
                             .add_enabled(
@@ -444,8 +477,11 @@ impl Editor {
                             )
                             .clicked()
                         {
-                            self.p.overlays.swap(index, index + 1);
-                            self.change(true);
+                            self.perform(|s| {
+                                s.p.reorder_overlay(id, index + 1)?;
+                                s.change(true);
+                                Ok(())
+                            });
                         }
                     });
                 }

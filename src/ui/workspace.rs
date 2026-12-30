@@ -149,12 +149,9 @@ impl Editor {
             .store
             .as_ref()
             .context(tr("Åpne et prosjekt", "Open a project"))?;
-        let p = store.version(&version.file)?.load()?.project;
-        let snap = store.save_from(self.revision, Some(&self.p), p)?;
-        self.selected = None;
-        self.rail = Default::default();
-        self.head = 0;
-        self.accept(snap, true);
+        let source = store.version(&version.file)?.load()?;
+        let snap = store.save_restored(self.revision, Some(&self.p), source)?;
+        self.open_timeline(snap);
         self.dialog = None;
         self.notify(translated!(
             "Gjenopprettet «{}»   ·   Angre {}",

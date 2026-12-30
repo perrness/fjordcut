@@ -313,6 +313,11 @@ impl Player {
         }
     }
 
+    #[cfg(feature = "ui-test")]
+    pub fn has_scene(&self) -> bool {
+        self.scene.is_some() || self.texture.is_some()
+    }
+
     pub fn load(&mut self, scene: Option<&Scene>, at: Ms, play_until: Option<Ms>) {
         if scene.is_none() {
             self.texture = None;

@@ -99,6 +99,10 @@ void fc_place(void *handle,double x,double y,double w,double h,bool visible) {
 #include <stdatomic.h>
 static atomic_uint_fast64_t seekCount;
 uint64_t fc_test_seeks(void) {return atomic_load(&seekCount);}
+bool fc_test_has_scene(void *handle) {
+    FCPlayback *p = (__bridge FCPlayback *)handle;
+    return p.player.currentItem != nil;
+}
 #endif
 int64_t fc_video_time(void *handle, int64_t at, bool toPicture) {
     FCPlayback *p=(__bridge FCPlayback *)handle;

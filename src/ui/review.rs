@@ -1,12 +1,12 @@
 //! In-app review threads, anchored to source frames. Posting writes the
 //! shared .fjord immediately so an MCP waiter can receive it in the same turn.
-use super::{Dialog, Editor, style::*};
+use super::{Dialog, Editor, SharedItems, chrome::btn, style::*};
 use crate::{
     feedback::{self, Scope, Status, Target, Track},
     language::{tr, translated},
-    model::{Id as ItemId, Ms},
+    model::{Id as ItemId, Ms, Project},
 };
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use eframe::egui::*;
 use egui_phosphor::regular as i;
 use std::time::{Duration, Instant};
@@ -19,6 +19,7 @@ pub(super) struct Review {
     pub list: bool,
     pub frames: bool,
     pub draft: String,
+    needs_target: bool,
     pub(super) interrupted: bool,
     pub poster: Option<TextureHandle>,
     pub request: u64,
@@ -27,6 +28,41 @@ pub(super) struct Review {
     focus: bool,
     pub done: bool,
     signal: Option<(Instant, bool)>,
+}
+
+impl Review {
+    pub(super) fn reconcile(
+        &mut self,
+        current: &Project,
+        shared: SharedItems,
+        retained: &std::collections::HashSet<ItemId>,
+    ) {
+        // A title anchor has no source file. A new title with a reused
+        // number and time would otherwise accept the old draft and pin.
+        let lost_target = self.target.as_ref().is_some_and(|target| {
+            // A cut can leave the ID on the left and the frame on the right.
+            // Saved threads follow the cut, but a new draft has no thread yet.
+            let detached = target.locate(current).is_none();
+            std::iter::once(target.first).chain(target.last).any(|a| {
+                matches!(a.track, Track::Title | Track::Graphic | Track::Layer)
+                    && (detached || !retained.contains(&a.item_id))
+            })
+        });
+        let lost_thread = self
+            .thread
+            .is_some_and(|id| !shared.keeps(id) || !current.feedback.iter().any(|n| n.id == id));
+        if lost_target {
+            self.target = None;
+        }
+        if lost_thread || (lost_target && self.thread.is_none()) {
+            self.thread = None;
+            self.target = None;
+            self.poster = None;
+            self.loading = false;
+            self.needs_target = !self.list || !self.draft.is_empty();
+            self.focus = self.needs_target;
+        }
+    }
 }
 
 fn status(value: Status) -> (&'static str, Color32) {
@@ -76,17 +112,20 @@ impl Editor {
         });
     }
 
-    fn review_at(&self) -> Ms {
-        self.head.min((self.p.duration() - 1).max(0))
-    }
-
     // Target the selected sound/layer only while it is actually under the
     // playhead. Otherwise use the visible frame on the primary track.
     fn review_target(&self, scope: Scope) -> Result<Target> {
-        let point = self.review_at();
-        let id = self
-            .selected
-            .filter(|id| Target::capture(&self.p, Some(*id), Some(point), None).is_ok());
+        let point = self.displayed_at();
+        let id = if scope == Scope::Range {
+            None
+        } else if !self.extra.is_empty()
+            && let Some(row) = self.selected_layer()
+        {
+            self.selected_layer_item_at(row, point)?.map(|o| o.id)
+        } else {
+            self.selected
+                .filter(|id| Target::capture(&self.p, Some(*id), Some(point), None).is_ok())
+        };
         match scope {
             Scope::Point => Target::capture(&self.p, id, Some(point), None),
             Scope::Clip => Target::capture(
@@ -110,7 +149,8 @@ impl Editor {
     pub(super) fn show_feedback(&mut self, pin: Option<[f32; 2]>, list: bool) -> Result<()> {
         self.pause();
         self.save()?;
-        let scope = if pin.is_none() && self.review.range.iter().all(Option::is_some) {
+        let resume = self.review.needs_target && !self.review.draft.is_empty();
+        let scope = if !resume && pin.is_none() && self.review.range.iter().all(Option::is_some) {
             Scope::Range
         } else {
             Scope::Point
@@ -118,19 +158,24 @@ impl Editor {
         let target = self
             .review_target(scope)
             .or_else(|_| self.review_target(Scope::Point));
-        self.review.thread = None;
-        self.review.target = if self.p.clips.is_empty() {
-            None
-        } else {
-            let mut t = target?;
-            t.pin = pin;
-            Some(t)
+        self.review.target = match target {
+            Ok(mut t) => {
+                t.pin = pin;
+                Some(t)
+            }
+            // Existing conversations are available even without a unique target.
+            Err(_) if list || self.p.clips.is_empty() => None,
+            Err(e) => return Err(e),
         };
-        self.review.draft.clear();
+        self.review.thread = None;
+        if !resume {
+            self.review.draft.clear();
+        }
+        self.review.needs_target = resume && (list || self.review.target.is_none());
         self.review.list = list || self.review.target.is_none();
         self.review.frames = false;
         self.review.done = false;
-        self.review.focus = !self.review.list;
+        self.review.focus = self.review.needs_target || !self.review.list;
         self.review.pending = None;
         self.review.signal = None;
         self.show_dialog(Dialog::Feedback);
@@ -140,14 +185,7 @@ impl Editor {
     // A concurrent import can force a save while the text field has focus.
     // Keep the draft separate from both projects until the editor confirms it.
     pub(super) fn interrupt_feedback(&mut self) {
-        if !self.review.draft.is_empty() {
-            self.review.interrupted = true;
-            if let Some(id) = self.review.thread
-                && let Some(note) = self.p.feedback.iter().find(|n| n.id == id)
-            {
-                self.review.target = Some(note.target.clone());
-            }
-        }
+        self.review.interrupted = !self.review.draft.is_empty();
     }
 
     pub(super) fn resume_feedback(&mut self) {
@@ -155,12 +193,12 @@ impl Editor {
             return;
         }
         let review = &mut self.review;
-        review.thread = review.thread.filter(|id| {
-            self.p
-                .feedback
-                .iter()
-                .any(|n| n.id == *id && Some(&n.target) == review.target.as_ref())
-        });
+        // Reload already checked the thread's history in reconcile. A copy
+        // retains the same threads. A moved or deleted frame can still have
+        // a conversation, even when it can't take a new comment.
+        if review.thread.is_none() && review.target.is_none() {
+            review.needs_target = true;
+        }
         review.list = false;
         review.focus = true;
         review.frames = false;
@@ -176,6 +214,11 @@ impl Editor {
     }
 
     pub(super) fn open_thread(&mut self, id: ItemId) {
+        // Clicking a timeline marker opens the list and the thread in
+        // one action. Let the author recover a detached draft first.
+        if self.review.needs_target {
+            return;
+        }
         self.review.thread = Some(id);
         self.review.list = false;
         self.review.draft.clear();
@@ -183,6 +226,10 @@ impl Editor {
     }
 
     pub(super) fn copy_reference(&mut self, target: &Target) -> Result<()> {
+        ensure!(
+            self.dialog != Some(Dialog::Feedback) || !self.review.needs_target,
+            tr("Velg et nytt klipp", "Choose another clip")
+        );
         self.save()?;
         let span = target
             .locate(&self.p)
@@ -233,6 +280,10 @@ impl Editor {
     }
 
     pub(super) fn post_feedback(&mut self) -> Result<()> {
+        ensure!(
+            !self.review.needs_target,
+            tr("Velg et klipp", "Choose a clip")
+        );
         // An import can finish while the draft has focus. Commit it as
         // its own step before comparing the comment's base with disk.
         self.save()?;
@@ -304,6 +355,49 @@ impl Editor {
     }
 
     pub(super) fn feedback_modal(&mut self, ui: &mut Ui) {
+        if self.review.needs_target {
+            ui.label(tr(
+                "Bildet eller samtalen er endret. Velg et klipp på tidslinjen og trykk R for å fortsette med utkastet.",
+                "The frame or thread has changed. Select a clip on the timeline and press R to continue with this draft.",
+            ));
+            let key = "retarget_draft";
+            let focus = std::mem::take(&mut self.review.focus);
+            if focus {
+                reset_text_field(ui, key);
+            }
+            let field = text_field(ui, key, &mut self.review.draft, true)
+                .char_limit(600)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY);
+            let area = ScrollArea::vertical()
+                .max_height(156.)
+                .id_salt("retarget_input")
+                .show(ui, |ui| ui.add(field));
+            if focus {
+                area.inner.request_focus();
+            }
+            if btn(
+                ui,
+                i::ARROW_LEFT,
+                tr("Til tidslinjen", "Back to timeline"),
+                Btn::Primary,
+            ) {
+                self.dialog = None;
+            }
+            if !self.review.draft.is_empty()
+                && btn(
+                    ui,
+                    i::TRASH,
+                    tr("Forkast utkast", "Discard draft"),
+                    Btn::Quiet,
+                )
+            {
+                self.review.draft.clear();
+                self.review.needs_target = false;
+                self.review.list = true;
+            }
+            return;
+        }
         let listening = self.listening();
         let count = self
             .p
@@ -316,7 +410,7 @@ impl Editor {
             let composing = !self.review.list && self.review.thread.is_none();
             if ui
                 .add_enabled(
-                    !self.p.clips.is_empty(),
+                    self.review.target.is_some(),
                     Button::selectable(composing, tr("Ny kommentar", "New comment")),
                 )
                 .clicked()

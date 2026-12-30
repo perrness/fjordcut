@@ -54,9 +54,9 @@ Bruk I og O for å markere starten og slutten på et tidsrom. Trykk P for å spi
 
 ### Velg format og flytt utsnittet
 
-Klikk på formatet over spilleren. Velg 16:9, 9:16 eller 1:1 for hele prosjektet. Hvert klipp beholder innstillingene sine. Vil du beholde den brede filmen og jobbe videre i 9:16, velger du Lag mobilkopi. Lagre kopien i samme mappe. Den åpnes med klipp som fyller mobilskjermen.
+Klikk på formatet over spilleren. Velg 16:9, 9:16 eller 1:1 for hele prosjektet. Hvert klipp beholder innstillingene sine. Vil du beholde den brede filmen og jobbe videre i 9:16, velger du Lag mobilkopi. Lagre kopien i samme mappe. Den åpnes med klipp som fyller mobilskjermen. Video på låste lag beholder bredden i prosent av bildet.
 
-Sett spillehodet på klippet du vil endre. Velg Fyll og dra bildet i spilleren. Hvis personen står til venstre i opptaket, drar du bildet mot høyre. Bruk Zoom under Klipp for å komme nærmere. Knappen med siktekorset sentrerer bildet. Tilpass viser hele opptaket ved 1× zoom og kan gi svarte felt. Har du valgt et synlig lag, flytter du laget når du drar. Velg hovedklippet for å flytte videoen igjen.
+Sett spillehodet på klippet du vil endre. Velg Fyll og dra bildet i spilleren. Hvis personen står til venstre i opptaket, drar du bildet mot høyre. Bruk Zoom under Klipp for å komme nærmere. Knappen med siktekorset sentrerer bildet. Tilpass viser hele opptaket ved 1× zoom og kan gi svarte felt. Har du valgt et element på et synlig, ulåst lag, flytter du elementet når du drar. Velg hovedklippet for å flytte videoen igjen.
 
 Et vanlig utsnitt gjelder hele klippet. Angre et drag med ⌘Z.
 
@@ -70,7 +70,7 @@ Velg Bruk sporing for å lagre bevegelsen i prosjektet. Klippet forblir helt, me
 
 ### Del og sett sammen
 
-B deler valgt lyd eller lag under spillehodet, ellers hovedvideoen. Q beholder delen av hovedklippet etter spillehodet. W beholder delen før. Når du flytter lyd eller lag, kan S hjelpe deg å treffe en klippekant.
+Trykk B for å dele valgt lyd eller lagelement ved spillehodet. Når du velger et helt lag, kan du dele det ene elementet som ligger under spillehodet. Velg ett element hvis flere overlapper. Velg hovedsporet for å dele hovedvideoen. Q beholder delen av hovedklippet etter spillehodet. W beholder delen før. Når du flytter lyd eller lag, kan S hjelpe deg å treffe en klippekant.
 
 Velg flere elementer med ⌘-klikk eller en serie med ⇧-klikk. Bruk ⌘C eller ⌘X og deretter ⌘V. Video settes inn ved spillehodet. Valgte lyder og lag beholder avstanden seg imellom. Du kan kopiere mellom prosjekter i samme appøkt.
 
@@ -86,7 +86,23 @@ M åpner merker og notater. Skriv inn et kort kapittelnavn og trykk Enter. Klikk
 
 ## Lag og tekst
 
-Trykk ⌘T for å lage en tittel eller lim inn kort tekst fra Macen på tidslinjen. Endre tekst, stil og varighet i høyre panel. Dra i bildet for å plassere et valgt lag.
+Trykk på + Lag ved siden av Tidslinje for å legge et tomt lag øverst. Dra video, bilder eller GIF-er fra biblioteket til laget. Du kan også dra et element på tidslinjen opp eller ned til et annet lag.
+
+Klikk på et ledig sted i et synlig, ulåst lag for å plassere spillehodet. Trykk på Tekst, lim inn et kopiert element med ⌘V eller dobbeltklikk på en synlig tittel i biblioteket. Det nye elementet havner der du klikket. Trykk ⇧⌘A for å fjerne markeringen, også når laget er tomt.
+
+Dra i prikkene eller navnet til venstre for å flytte hele laget. Det øverste laget vises foran de andre. Hold et lag eller klipp ved øvre eller nedre kant av sporene for å rulle mens du drar. Klikk på navnet for å velge innholdet, eller dobbeltklikk for å gi laget et navn. Elementer som overlapper på samme lag vises på egne linjer.
+
+Bruk øyet for å skjule både bilde og lyd i forhåndsvisningen og den eksporterte filmen. Når du kopierer eller dupliserer skjulte elementer på tidslinjen, får kopiene et eget skjult lag. Lås laget med hengelåsen for å beskytte det mot endringer. Du kan fortsatt markere og kopiere elementer fra låste lag, også sammen med elementer fra andre lag. Trykk på hengelåsen igjen for å låse opp.
+
+Klikk på lagnavnet og trykk Slett for å tømme et ulåst lag. Den tomme raden forblir valgt, så du kan legge inn nytt innhold der.
+
+For å fjerne hele laget, åpne menyen med de tre prikkene eller høyreklikk på navnet og velg Slett lag… Har laget innhold, må du bekrefte slettingen. Importerte medier blir i biblioteket. Titler på laget forsvinner fra tekstlisten. ⌘Z henter tilbake laget med alt innhold.
+
+### Titler
+
+Trykk ⌘T for å lage en tittel eller lim inn kort tekst fra Macen på tidslinjen. Endre tekst, stil og varighet i høyre panel. Dra i forhåndsvisningen for å plassere et element. Når du har valgt hele laget, følger panelet elementet du nettopp flyttet. Velg ett element først hvis flere overlapper.
+
+Kopieringsknappen i biblioteket beholder en skjult tittel skjult. Drar du tittelen til et bestemt lag, følger kopien synligheten til det laget.
 
 ### Lag undertekster fra tale
 
@@ -104,7 +120,7 @@ Dra en PNG eller en GIF fra biblioteket til tidslinjen. Velg laget og juster st�
 
 ### Bilde i bilde
 
-Slipp en video på Lag eller hold ⌥ når du slipper. Velg om videoen skal dekke hele bildet eller ligge som et mindre bilde over hovedklippet. Gi den egne farger. Du kan skru opp lyden under Lyd. Nye videolag starter uten lyd.
+Slipp en video på et lag eller hold ⌥ når du slipper. Velg om videoen skal dekke hele bildet eller ligge som et mindre bilde over hovedklippet. Gi den egne farger. Du kan skru opp lyden under Lyd. Nye videolag starter uten lyd.
 
 For å la intervjulyden fortsette over et detaljbilde, legg detaljbildet på et lag og behold intervjuet på hovedsporet.
 
@@ -138,11 +154,13 @@ Høyreklikk på en video i biblioteket for å legge til bare lyden. Velg en lyd 
 
 ## Farger
 
-Velg videoen eller videolaget og trykk 1. Trykk V for å veksle mellom originalfargene og den redigerte versjonen. Dette endrer bare forhåndsvisningen.
+Velg videoen eller videolaget og trykk 1. Når du har valgt et helt lag med flere elementer, viser panelet elementet ved spillehodet. Klikk på videoen du vil justere hvis flere elementer overlapper. Trykk V for å veksle mellom originalfargene og den redigerte versjonen. Dette endrer bare forhåndsvisningen.
 
 ### DJI D-Log og D-Log M
 
 Velg pluss ved Kamera-LUT og hent en 3D .cube som stemmer med akkurat kameraet og opptaksprofilen. Sjekk om opptaket er D-Log eller D-Log M. Start med teknisk konvertering til Rec.709. Bruk ingen slik LUT på klipp som allerede har riktig fargerom.
+
+Hvis du fjerner videoen mens en LUT importeres, finner du fortsatt LUT-en i biblioteket. Velg et videoklipp, høyreklikk på LUT-en og velg Bruk på valgt videoklipp.
 
 ### Balanser bildet
 
@@ -208,7 +226,7 @@ Agenten kan undersøke lokale stikkprøver, velge kapitler og bygge en redigerba
 
 ### Pek rett i bildet
 
-Høyreklikk der du mener og skriv «la dette spille litt lenger». Bruk R for et bilde eller et helt klipp. Marker med I og O før R for å kommentere et tidsrom. ⌘Enter lagrer meldingen i prosjektet. Du kan velge om kommentaren gjelder et lag, ved å markere det før du peker.
+Høyreklikk der du mener og skriv «la dette spille litt lenger». Bruk R for et bilde eller et helt klipp. Marker med I og O før R for å kommentere et tidsrom. ⌘Enter lagrer meldingen i prosjektet. Klikk på lagnavnet før du peker for å feste kommentaren til elementet ved spillehodet. Hvis flere elementer overlapper på laget, velger du først det du vil kommentere.
 
 ### La agenten lytte mens du ser filmen
 
@@ -232,7 +250,11 @@ Hvis to kommentarer ber om samme justering, endres hvert klipp bare én gang. Fo
 
 Et punkt følger samme kildebilde når klippet flyttes. Hvis bildet er klippet bort, blir samtalen merket som frakoblet. ⇧⌘C kopierer en referanse med tid og filnavn hvis du vil sende den manuelt.
 
+Hvis en annen redaktør deler, fjerner eller erstatter et element på et lag mens du skriver, beholder Fjordcut utkastet. Du kan fortsatt svare i en eksisterende samtale selv om laget er slettet. Hvis selve samtalen er borte eller en ny kommentar har mistet bildet sitt, velger du ønsket klipp på tidslinjen og trykker R for å fortsette. Du kan også velge Forkast utkast.
+
 ## Prosjektfiler
+
+Du kan åpne eldre .fjord-filer med angrehistorikken i behold. Etter første lagring krever prosjektet en versjon av Fjordcut som støtter de nye lagene. Ta en kopi før du redigerer hvis du fortsatt trenger en eldre versjon.
 
 Fjordcut lagrer endringer automatisk. Trykk ⌘S for å lagre med en gang. Prosjektet husker inntil 40 trinn med angre og gjør om. Eldre trinn fjernes når filen nærmer seg grensen på 32 MiB. En kilde eller tidslinje kan være inntil 24 timer.
 
@@ -309,7 +331,7 @@ Lett, normal og skarp forhåndsvisning påvirker bare spilleren. Se den eksporte
 | S | Slå av og på festing til klippekanter |
 | ⌘-klikk | Velg eller fjern enkeltklipp fra utvalget |
 | ⇧-klikk | Velg flere klipp på rad |
-| ⌘A / ⇧⌘A | Marker alt på tidslinjen eller fjern markering |
+| ⌘A / ⇧⌘A | Marker alle ulåste elementer på tidslinjen eller fjern markeringen |
 | ⌘C / ⌘X / ⌘V | Kopier, klipp ut eller lim inn |
 | ⌘D | Dupliser utvalget |
 | ⌥⌘V | Lim inn farger og kamera-LUT |

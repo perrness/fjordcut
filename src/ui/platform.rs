@@ -168,6 +168,13 @@ pub fn reveal(path: &Path) {
 
 #[cfg(feature = "ui-test")]
 impl Player {
+    pub fn has_scene(&self) -> bool {
+        unsafe extern "C" {
+            fn fc_test_has_scene(player: *mut c_void) -> bool;
+        }
+        unsafe { fc_test_has_scene(self.0.as_ptr()) }
+    }
+
     pub fn ready(&self) -> bool {
         unsafe extern "C" {
             fn fc_ready(player: *mut c_void) -> bool;

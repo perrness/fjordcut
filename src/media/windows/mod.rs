@@ -225,6 +225,18 @@ impl Timeline {
 
     // Ignore paths and grades so edits need no media files or LUTs.
     fn for_edit(p: &Project) -> Option<Self> {
+        // A hidden item can still be trimmed. Include it when computing the
+        // source clock, while playback and export use only visible layers.
+        let mut all;
+        let p = if p.layers.iter().any(|l| l.hidden) {
+            all = p.clone();
+            for layer in &mut all.layers {
+                layer.hidden = false;
+            }
+            &all
+        } else {
+            p
+        };
         let (data, _) = super::plan_with(p, 180, true, |_| Ok(PathBuf::new())).ok()?;
         let mut edit: Self = serde_json::from_value(data).ok()?;
         let sources = p.media.iter().map(|m| (m.id, m.clone())).collect();
@@ -235,14 +247,14 @@ impl Timeline {
 
 /// When positioning a group, resolve contiguous source pieces on the new
 /// picture clock once. Preserve their inputs independently from then on.
-pub(crate) fn place_layers(p: &mut Project, selected: impl Fn(usize, Id) -> bool) {
+pub(crate) fn place_layers(p: &mut Project, selected: impl Fn(Id, Id) -> bool) {
     let mut order: Vec<_> = p
         .overlays
         .iter()
         .enumerate()
         .filter_map(|(i, o)| {
             let id = o.media?;
-            (o.grade.is_some() && selected(i, id)).then_some((o.at_ms, i, id))
+            (o.grade.is_some() && selected(o.id, id)).then_some((o.at_ms, i, id))
         })
         .collect();
     if order.len() < 2 {
@@ -503,10 +515,19 @@ mod tests {
         let original = Scene::new(&p, 480, false)?;
         let origin = original.0.edit.overlays[0].origin_us;
         assert_eq!(origin, 4666000);
-        p.split_item(layer, 4700)?;
-        p.remove(layer)?;
-        let edited = Scene::new(&p, 480, false)?;
-        assert_eq!(edited.0.edit.overlays[0].origin_us, origin);
+        let row = p.overlays[0].layer_id;
+        for hidden in [false, true] {
+            let mut cut = p.clone();
+            cut.hide_layer(row, hidden)?;
+            cut.split_item(layer, 4700)?;
+            cut.remove(layer)?;
+            if hidden {
+                assert!(Scene::new(&cut, 480, false)?.0.edit.overlays.is_empty());
+                cut.hide_layer(row, false)?;
+            }
+            let edited = Scene::new(&cut, 480, false)?;
+            assert_eq!(edited.0.edit.overlays[0].origin_us, origin);
+        }
         Ok(())
     }
 

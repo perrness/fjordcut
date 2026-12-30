@@ -52,7 +52,9 @@ pub(crate) struct Job {
 fn dialogue(p: &mut Project, include_music: bool) {
     // Camera audio and audible video layers follow their edits. Drop graphics
     // and titles before preparing the mix, and leave the actual film intact.
-    p.overlays.retain(|o| o.grade.is_some() && o.volume > 0.);
+    let hidden: HashSet<_> = p.layers.iter().filter(|l| l.hidden).map(|l| l.id).collect();
+    p.overlays
+        .retain(|o| o.grade.is_some() && o.volume > 0. && !hidden.contains(&o.layer_id));
     p.sounds.retain(|s| {
         s.volume > 0. && (include_music || p.media.iter().any(|m| m.id == s.media && !m.music))
     });

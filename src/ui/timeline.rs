@@ -1,22 +1,19 @@
 use super::{
-    Editor,
-    edit::Action,
-    inspector::limit_fades,
-    library::{Drag, waveform},
-    style::*,
+    Editor, edit::Action, inspector::limit_fades, layers::LayerAction, library::waveform, style::*,
 };
 use crate::language::tr;
 use crate::{
     feedback::Anchor,
     library::Category,
-    model::{DAY, FrameSpan, Id, Ms, Project},
+    model::{DAY, FrameSpan, Id, Kind, Ms, Project},
 };
 use eframe::egui::{self, *};
 use egui_phosphor::regular as i;
 
-const LABEL: f32 = 110.;
+pub(super) const LABEL: f32 = 174.;
 const BAR: f32 = 45.;
 const RULER: f32 = 26.;
+const VERTICAL_THRESHOLD: f32 = 5.;
 
 pub(super) struct Rail {
     pub(super) zoom: f32,
@@ -24,8 +21,16 @@ pub(super) struct Rail {
     pub(super) follow: bool,
     pub(super) zoom_delta: f32,
     gesture: Option<Gesture>,
+    pending_drag: Option<DragStart>,
+    scrolling: Option<EdgeScroll>,
     target: Option<usize>,
     pub(super) snap: bool,
+    pub(super) layer_focus: Option<Id>,
+    // Losing a target must not redirect edits to an existing main clip.
+    // An empty timeline can still select its first clip when it arrives.
+    pub(super) lost_selection: bool,
+    pub(super) reveal_layer: Option<Id>,
+    pub(super) layer_name: Option<String>,
 }
 impl Rail {
     pub(super) fn engaged(&self) -> bool {
@@ -41,8 +46,14 @@ impl Default for Rail {
             follow: false,
             zoom_delta: 0.,
             gesture: None,
+            pending_drag: None,
+            scrolling: None,
             target: None,
             snap: true,
+            layer_focus: None,
+            lost_selection: false,
+            reveal_layer: None,
+            layer_name: None,
         }
     }
 }
@@ -58,6 +69,7 @@ struct Segment {
     speed: f64,
     fades: (Ms, Ms),
     category: Category,
+    layer_id: Option<Id>,
     lane: usize,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -74,7 +86,8 @@ struct Gesture {
     revision: u64,
     mode: Mode,
     segment: Option<Segment>,
-    start_x: f32,
+    start: Pos2,
+    vertical_drag: bool,
     scale: Scale,
     last_delta: Option<Ms>,
 }
@@ -85,7 +98,7 @@ impl Gesture {
         revision: u64,
         mode: Mode,
         segment: Option<Segment>,
-        start_x: f32,
+        start: Pos2,
         scale: Scale,
     ) -> Self {
         Self {
@@ -101,7 +114,8 @@ impl Gesture {
             revision,
             mode,
             segment,
-            start_x,
+            start,
+            vertical_drag: false,
             scale,
             last_delta: None,
         }
@@ -125,7 +139,144 @@ impl Gesture {
 
 struct Lane {
     category: Category,
+    layer: Option<usize>,
     bottom: f32,
+}
+
+#[derive(Clone, Copy)]
+struct LayerTarget {
+    id: Id,
+    rect: Rect,
+    locked: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Drag {
+    Layer(Id),
+    Entry(Id),
+}
+
+struct DragStart {
+    source: Drag,
+    widget: egui::Id,
+    revision: u64,
+}
+
+impl Drag {
+    pub(super) fn current(ctx: &Context, revision: u64) -> Option<Self> {
+        let start = DragAndDrop::payload::<DragStart>(ctx)?;
+        (start.revision == revision).then_some(start.source)
+    }
+}
+
+impl Rail {
+    // egui hit-tests the last pointer position of the frame. A fast
+    // press and move can already be over a different card or handle.
+    pub(super) fn remember_drag(
+        &mut self,
+        handle: &Response,
+        source: Drag,
+        revision: u64,
+        button: Option<Rect>,
+    ) {
+        if self.pending_drag.is_none()
+            && handle.enabled()
+            && let Some(pt) = handle.ctx.input(|i| {
+                i.pointer
+                    .press_origin()
+                    .filter(|_| i.pointer.primary_pressed())
+            })
+            && handle.interact_rect.contains(pt)
+            && !button.is_some_and(|r| r.contains(pt))
+            && handle.ctx.layer_id_at(pt) == Some(handle.layer_id)
+        {
+            self.pending_drag = Some(DragStart {
+                source,
+                widget: handle.id,
+                revision,
+            });
+        }
+    }
+
+    pub(super) fn start_drag(&mut self, ctx: &Context, revision: u64) {
+        let Some(start) = self.pending_drag.take() else {
+            return;
+        };
+        if revision != start.revision
+            || ctx.input(|i| i.key_pressed(Key::Escape) || i.pointer.any_pressed())
+        {
+            return;
+        }
+        let held = ctx.input(|i| i.pointer.primary_down());
+        if ctx
+            .input(|i| i.pointer.is_decidedly_dragging() && (held || i.pointer.primary_released()))
+        {
+            if held {
+                ctx.set_dragged_id(start.widget);
+            }
+            DragAndDrop::set_payload(ctx, start);
+        } else if held {
+            self.pending_drag = Some(start);
+        }
+    }
+}
+
+fn timeline_pointer(input: &InputState) -> Option<Pos2> {
+    // Use the button event at each end of a drag. A later pointer move in
+    // the same frame must not change the source, time or destination.
+    for event in &input.events {
+        if let Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            ..
+        } = event
+        {
+            return Some(*pos);
+        }
+    }
+    input.pointer.interact_pos()
+}
+
+struct EdgeScroll {
+    offset: f32,
+    up: bool,
+}
+
+fn edge_scroll(rows: Rect, start: Pos2, pt: Pos2) -> f32 {
+    let from_timeline = rows.contains(start);
+    // A drag can start right at an edge. Give it enough room to cross
+    // the movement threshold even on a partially visible row.
+    let margin = if from_timeline {
+        VERTICAL_THRESHOLD + 1.
+    } else {
+        0.
+    };
+    if !rows.expand2(vec2(0., margin)).contains(pt) {
+        return 0.;
+    }
+    let y = pt.y.clamp(rows.top(), rows.bottom());
+    let dy = (rows.top() + 18. - y).max(0.) - (y - rows.bottom() + 18.).max(0.);
+    // A horizontal drag can wobble away from the edge and return. Scroll
+    // only while the pointer is displaced towards that edge.
+    if from_timeline && (start.y - pt.y) * dy.signum() <= VERTICAL_THRESHOLD {
+        return 0.;
+    }
+    dy
+}
+
+impl LayerTarget {
+    fn highlight(self, ui: &Ui, viewport: Rect) {
+        let color = if self.locked { ALERT } else { ACCENT };
+        ui.painter().with_clip_rect(viewport).rect_stroke(
+            self.rect,
+            3,
+            Stroke::new(2., color),
+            StrokeKind::Inside,
+        );
+        if self.locked {
+            ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -144,11 +295,12 @@ impl Scale {
     }
 }
 
-fn tracks(p: &Project, height: f32) -> (Vec<Lane>, Vec<Segment>) {
+fn tracks(p: &Project, height: f32, moving: Option<Segment>) -> (Vec<Lane>, Vec<Segment>) {
     let mut items: Vec<Segment> = p
         .positions()
         .map(|(at, c)| Segment {
             category: Category::Video,
+            layer_id: None,
             id: c.id,
             media: Some(c.media),
             at,
@@ -161,6 +313,7 @@ fn tracks(p: &Project, height: f32) -> (Vec<Lane>, Vec<Segment>) {
         })
         .collect();
     items.extend(p.sounds.iter().map(|a| Segment {
+        layer_id: None,
         category: if p.media(a.media).is_ok_and(|m| m.music) {
             Category::Music
         } else {
@@ -177,6 +330,7 @@ fn tracks(p: &Project, height: f32) -> (Vec<Lane>, Vec<Segment>) {
         lane: 0,
     }));
     items.extend(p.overlays.iter().map(|o| Segment {
+        layer_id: Some(o.layer_id),
         category: if o.text.is_some() {
             Category::Text
         } else {
@@ -192,28 +346,51 @@ fn tracks(p: &Project, height: f32) -> (Vec<Lane>, Vec<Segment>) {
         fades: (o.fade_in_ms, o.fade_out_ms),
         lane: 0,
     }));
-    items.sort_by_key(|s| s.at);
+    // Pack at the original time until release. If an overlap starts or
+    // ends mid-drag, changing the row heights would change the drop target.
+    let row_start = |s: &Segment| moving.filter(|m| m.id == s.id).map_or(s.at, |m| m.at);
+    items.sort_by_key(row_start);
     let mut lanes = vec![];
-    // Overlapping sounds/graphics get independent lanes and remain selectable.
-    for category in [
-        Category::Text,
-        Category::Graphics,
-        Category::Video,
-        Category::Music,
-        Category::Sound,
-    ] {
+    // Pack overlaps within each layer only. Empty layers still take one row.
+    // The last group drawn by the compositor is the top group in the editor.
+    let mut grouped = std::collections::HashMap::<_, Vec<_>>::new();
+    for s in &mut items {
+        let key = match s.layer_id {
+            Some(id) => (Category::Graphics, Some(id)),
+            None => (s.category, None),
+        };
+        grouped.entry(key).or_default().push(s);
+    }
+    let mut rows = vec![];
+    for (i, layer) in p.layers.iter().enumerate().rev() {
+        rows.push((
+            if layer.text {
+                Category::Text
+            } else {
+                Category::Graphics
+            },
+            Some(i),
+        ));
+    }
+    rows.extend([Category::Video, Category::Music, Category::Sound].map(|c| (c, None)));
+    for (category, layer) in rows {
+        let key = layer.map_or((category, None), |i| {
+            (Category::Graphics, Some(p.layers[i].id))
+        });
         let mut ends = vec![0];
-        for s in items.iter_mut().filter(|s| s.category == category) {
-            let index = ends.iter().position(|t| *t <= s.at).unwrap_or(ends.len());
+        for s in grouped.remove(&key).unwrap_or_default() {
+            let start = row_start(s);
+            let index = ends.iter().position(|t| *t <= start).unwrap_or(ends.len());
             if index == ends.len() {
                 ends.push(0);
             }
-            ends[index] = s.at + s.duration;
+            ends[index] = start + s.duration;
             s.lane = lanes.len() + index;
         }
         for _ in ends {
             lanes.push(Lane {
                 category,
+                layer,
                 bottom: 0.,
             });
         }
@@ -227,6 +404,12 @@ fn tracks(p: &Project, height: f32) -> (Vec<Lane>, Vec<Segment>) {
             small
         };
         lane.bottom = bottom;
+    }
+    // Paint the moving item at its live time, above any temporary overlap.
+    if let Some(drag) = moving
+        && let Some(i) = items.iter().position(|s| s.id == drag.id)
+    {
+        items[i..].rotate_left(1);
     }
     (lanes, items)
 }
@@ -263,6 +446,21 @@ impl Editor {
             bold(15.),
             MAIN,
         );
+        if action(
+            ui,
+            inside(bar, LABEL - 84., 7., 74., 31.),
+            i::PLUS,
+            tr("Lag", "Layer"),
+            Btn::Soft,
+        )
+        .on_hover_text(tr(
+            "Legg til et tomt lag øverst",
+            "Add an empty layer on top",
+        ))
+        .clicked()
+        {
+            self.perform(|s| s.layer_action(LayerAction::Add));
+        }
         rule(
             ui,
             pos2(r.left() + LABEL, bar.top() + 12.),
@@ -273,7 +471,11 @@ impl Editor {
             inside(bar, LABEL + 10., 7., 79., 31.),
             i::SCISSORS,
             tr("Del", "Split"),
-            if active { Btn::Quiet } else { Btn::Disabled },
+            if self.can_split() {
+                Btn::Quiet
+            } else {
+                Btn::Disabled
+            },
         )
         .on_hover_text(tr("Del ved spillehodet  B", "Split at playhead  B"))
         .clicked()
@@ -301,7 +503,7 @@ impl Editor {
             i::TRASH,
             tr("Fjern valgt element  ⌫", "Remove selection  ⌫"),
             false,
-            self.selected.is_some(),
+            self.can_edit(Action::Delete),
         ) {
             self.delete();
         }
@@ -415,7 +617,9 @@ impl Editor {
             ui,
             pos2(end - 260., bar.center().y),
             Align2::RIGHT_CENTER,
-            if self.extra.is_empty() {
+            if bar.width() < 1120. {
+                clock(duration)
+            } else if self.extra.is_empty() {
                 crate::language::translated!(
                     "{} klipp    ·    {}",
                     "{} clips    ·    {}",
@@ -546,34 +750,92 @@ impl Editor {
         );
         line(ui, bar);
         self.ruler(ui, ruler, scale);
-        let (lanes, items) = tracks(&self.p, rows.height());
+        let mut layer_action = None;
         let mut lanes_ui = child(ui, "lanes", rows);
         let mut rects = vec![];
-        ScrollArea::vertical()
+        let mut layer_rects: Vec<(usize, Rect)> = vec![];
+        let pos = ui.input(timeline_pointer);
+        let mut moving = None;
+        let mut drag_from = None;
+        if let Some(drag) = &mut self.rail.gesture
+            && drag.revision == self.revision
+            && drag.mode == Mode::Move
+            && let Some(layer) = drag.segment.and_then(|s| s.layer_id)
+        {
+            moving = drag.segment;
+            // Once the user moves vertically, scrolling can put a new
+            // layer at the original pointer height.
+            drag.vertical_drag |=
+                pos.is_some_and(|pt| (pt.y - drag.start.y).abs() > VERTICAL_THRESHOLD);
+            drag_from = drag.vertical_drag.then_some(layer);
+        }
+        let (lanes, items) = tracks(&self.p, rows.height(), moving);
+        let dragging = drag_from.is_some() || Drag::current(ui.ctx(), self.revision).is_some();
+        let selected_layer = self.selected_layer();
+        let empty_target = self
+            .layer_for_insert()
+            .filter(|&id| !self.p.overlays.iter().any(|o| o.layer_id == id));
+        let height = lanes.last().unwrap().bottom;
+        let max_offset = (height - rows.height()).max(0.);
+        let mut scroll = ScrollArea::vertical();
+        // Advance from the last visible offset before drawing, and only
+        // while held. A queued scroll after drawing would change the drop
+        // target between the last highlighted frame and the release.
+        let dy = ui.input(|i| {
+            if dragging
+                && i.pointer.primary_down()
+                && !i.pointer.primary_released()
+                && let (Some(start), Some(pt)) = (i.pointer.press_origin(), pos)
+            {
+                edge_scroll(rows, start, pt)
+            } else {
+                0.
+            }
+        });
+        if dy != 0.
+            && let Some(prev) = &self.rail.scrolling
+            && prev.up == (dy > 0.)
+        {
+            let dt = ui.input(|i| i.stable_dt.clamp(0., 0.05));
+            scroll =
+                scroll.vertical_scroll_offset((prev.offset - dy * 30. * dt).clamp(0., max_offset));
+        }
+        let shown = scroll
             .id_salt("tracks")
+            .animated(!dragging)
             .auto_shrink([false, false])
             .show(&mut lanes_ui, |ui| {
-                let height = lanes.last().unwrap().bottom;
                 let area = ui.allocate_space(vec2(rows.width(), height)).1;
+                #[cfg(feature = "ui-test")]
+                if let Some(test) = &mut self.layer_test {
+                    test.at_top = area.top() >= rows.top() - 1.;
+                    test.at_bottom = area.bottom() <= rows.bottom() + 1.;
+                }
                 let mut top = area.top();
                 for (j, lane) in lanes.iter().enumerate() {
                     let label = at(area.left(), top, LABEL, area.top() + lane.bottom - top);
-                    let (symbol, color) = category_style(lane.category);
                     ui.painter().rect_filled(label, 0, PANEL);
-                    icon(ui, label.left_center() + vec2(22., 0.), symbol, 17., color);
-                    text(
-                        ui,
-                        label.left_center() + vec2(39., 0.),
-                        Align2::LEFT_CENTER,
-                        if lane.category == Category::Graphics {
-                            tr("Lag", "Layers")
-                        } else {
-                            lane.category.label()
-                        },
-                        body(13.),
-                        SOFT,
-                    );
                     let row = at(label.right(), top, area.width() - LABEL, label.height());
+                    if let Some(index) = lane.layer {
+                        if let Some((last, group)) = layer_rects.last_mut()
+                            && *last == index
+                        {
+                            group.max.y = row.bottom();
+                        } else {
+                            layer_rects.push((index, label.union(row)));
+                        }
+                    } else {
+                        let (symbol, color) = category_style(lane.category);
+                        icon(ui, label.left_center() + vec2(22., 0.), symbol, 17., color);
+                        text(
+                            ui,
+                            label.left_center() + vec2(39., 0.),
+                            Align2::LEFT_CENTER,
+                            lane.category.label(),
+                            body(13.),
+                            SOFT,
+                        );
+                    }
                     ui.painter().rect_filled(
                         row,
                         0,
@@ -587,10 +849,50 @@ impl Editor {
                     rects.push(row);
                     top = row.bottom();
                 }
+                for &(index, group) in &layer_rects {
+                    let id = self.p.layers[index].id;
+                    if self.rail.reveal_layer == Some(id) {
+                        ui.scroll_to_rect(group, None);
+                        self.rail.reveal_layer = None;
+                    }
+                    if empty_target == Some(id) && active {
+                        text(
+                            ui,
+                            group.left_center() + vec2(LABEL + 14., 0.),
+                            Align2::LEFT_CENTER,
+                            tr(
+                                "Dra medier hit eller trykk på Tekst",
+                                "Drop media here or click Text",
+                            ),
+                            body(13.),
+                            SUB,
+                        );
+                    }
+                    let mut label = inside(group, 0., 0., LABEL, group.height());
+                    // Keep the controls in view when one group spans many lines.
+                    if label.height() > 40. && label.intersect(rows).height() >= 24. {
+                        label = label.intersect(rows);
+                    }
+                    if ui.is_rect_visible(label)
+                        && let Some(edit) =
+                            self.layer_label(ui, label, index, selected_layer == Some(id))
+                    {
+                        layer_action = Some(edit);
+                    }
+                }
             });
+        let offset = shown.state.offset.y;
+        self.rail.scrolling = if dy > 0. && offset > 0. || dy < 0. && offset < max_offset {
+            ui.ctx().request_repaint();
+            Some(EdgeScroll {
+                offset,
+                up: dy > 0.,
+            })
+        } else {
+            None
+        };
         let draw = Rect::from_min_max(ruler.left_bottom(), rows.max);
         let mut canvas = child(ui, "segments", draw);
-        let pos = ui.input(|inp| inp.pointer.interact_pos());
         let mut over = None;
         for s in &items {
             let row = rects[s.lane];
@@ -624,6 +926,16 @@ impl Editor {
                 self.need_media(id);
             }
             self.draw_segment(&mut canvas, *s, seg, scale);
+            if let Some(index) = lanes[s.lane].layer {
+                let layer = &self.p.layers[index];
+                if layer.hidden || layer.locked {
+                    canvas.painter().rect_filled(
+                        seg,
+                        5,
+                        Color32::from_black_alpha(if layer.hidden { 162 } else { 70 }),
+                    );
+                }
+            }
         }
         rule(ui, ruler.left_top(), draw.left_bottom());
         if !active {
@@ -651,6 +963,15 @@ impl Editor {
             ui.id().with("timeline_gesture"),
             Sense::click_and_drag(),
         );
+        let row_target = pos.filter(|pt| draw.contains(*pt)).and_then(|pt| {
+            let &(index, rect) = layer_rects.iter().find(|(_, rect)| rect.contains(pt))?;
+            let layer = &self.p.layers[index];
+            Some(LayerTarget {
+                id: layer.id,
+                rect,
+                locked: layer.locked,
+            })
+        });
         if target.secondary_clicked() {
             self.pause();
             if let Some((segment, _)) = over {
@@ -658,11 +979,29 @@ impl Editor {
                     self.select(segment.id, false);
                 }
             } else if let Some(pt) = pos {
+                if let Some(row) = row_target {
+                    self.focus_layer(row.id);
+                }
                 self.seek(scale.ms(pt.x), true);
             }
         }
         target.context_menu(|ui| self.timeline_menu(ui));
-        self.timeline_gesture(&target, over, scale);
+        let transfer = row_target.filter(|to| drag_from.is_some_and(|id| id != to.id));
+        #[cfg(feature = "ui-test")]
+        if let Some(test) = &mut self.layer_test {
+            test.highlighted = transfer.map(|to| to.id);
+        }
+        if let Some(to) = transfer {
+            to.highlight(ui, rows);
+        }
+        self.timeline_gesture(
+            &target,
+            pos,
+            over,
+            scale,
+            row_target.map(|r| r.id),
+            transfer,
+        );
         if target.hovered()
             && let Some(pt) = pos
             && ruler.contains(pt)
@@ -695,42 +1034,50 @@ impl Editor {
         }
         let play_x = scale.x(self.head);
         let painter = ui.painter().with_clip_rect(region);
-        if let Some(drag) = DragAndDrop::payload::<Drag>(ui.ctx())
+        if let Some(Drag::Entry(entry)) = Drag::current(ui.ctx(), self.revision)
             && let Some(pt) = pos
             && region.contains(pt)
         {
             let ms = scale.ms(pt.x);
             let index = insertion(&self.p, ms, None);
-            let layer = active
-                && self
-                    .p
-                    .media(drag.0)
-                    .is_ok_and(|m| m.kind == crate::model::Kind::Video)
-                && (ui.input(|i| i.modifiers.alt)
-                    || lanes
-                        .iter()
-                        .zip(&rects)
-                        .any(|(lane, r)| lane.category == Category::Graphics && r.contains(pt)));
-            painter.vline(
-                pt.x,
-                region.y_range(),
-                Stroke::new(2., if layer { rgb(255, 194, 98) } else { ACCENT }),
-            );
-            if layer {
+            let kind = self.p.media(entry).ok().map(|m| m.kind);
+            // Until a main track exists, the first video starts it anywhere.
+            let destination =
+                row_target.filter(|_| active && !matches!(kind, Some(Kind::Audio | Kind::Lut)));
+            let layer = kind == Some(Kind::Video)
+                && (destination.is_some() || active && ui.input(|i| i.modifiers.alt));
+            if let Some(target) = destination {
+                target.highlight(ui, rows);
+            }
+            let locked = destination.is_some_and(|t| t.locked);
+            let color = if locked {
+                ALERT
+            } else if layer {
+                rgb(255, 194, 98)
+            } else {
+                ACCENT
+            };
+            painter.vline(pt.x, region.y_range(), Stroke::new(2., color));
+            if layer || locked {
                 painter.text(
                     pos2(pt.x + 7., ruler.center().y),
                     Align2::LEFT_CENTER,
-                    tr("Videolag", "Video layer"),
+                    if locked {
+                        tr("Laget er låst", "Layer locked")
+                    } else {
+                        tr("Videolag", "Video layer")
+                    },
                     bold(13.),
-                    rgb(255, 194, 98),
+                    color,
                 );
             }
-            if ui.input(|inp| inp.pointer.any_released()) {
+            if ui.input(|inp| inp.pointer.primary_released()) {
+                let id = destination.map(|target| target.id);
                 self.perform(|s| {
                     if layer {
-                        s.add_video_layer(drag.0, ms)
+                        s.add_video_layer(entry, ms, id)
                     } else {
-                        s.add_entry(drag.0, ms, Some(index))
+                        s.add_entry(entry, ms, Some(index), id)
                     }
                 });
                 DragAndDrop::clear_payload(ui.ctx());
@@ -847,6 +1194,12 @@ impl Editor {
                 PLAYHEAD,
                 Stroke::NONE,
             ));
+        }
+        if let Some(edit) = self
+            .layer_drop(ui, rows, &layer_rects, pos)
+            .or(layer_action)
+        {
+            self.perform(|s| s.layer_action(edit));
         }
     }
 
@@ -1014,7 +1367,7 @@ impl Editor {
             Stroke::new(0.8, col.gamma_multiply(0.75))
         };
         ui.painter().rect_stroke(r, 5, stroke, StrokeKind::Inside);
-        if selected && r.width() > 21. {
+        if selected && r.width() > 21. && !self.p.item_locked(s.id) {
             for x in [r.left() + 2., r.right() - 5.] {
                 ui.painter()
                     .rect_filled(at(x, r.center().y - 6., 3., 12.), 1, ACCENT);
@@ -1022,10 +1375,53 @@ impl Editor {
         }
     }
 
-    fn timeline_gesture(&mut self, res: &Response, over: Option<(Segment, Mode)>, scale: Scale) {
+    fn timeline_gesture(
+        &mut self,
+        res: &Response,
+        point: Option<Pos2>,
+        over: Option<(Segment, Mode)>,
+        scale: Scale,
+        layer: Option<Id>,
+        row: Option<LayerTarget>,
+    ) {
         let ctx = &res.ctx;
-        let point = ctx.input(|i| i.pointer.interact_pos());
-        let left_down = ctx.input(|i| i.pointer.primary_down());
+        let left_down = ctx.input(|i| i.pointer.primary_down() && !i.pointer.primary_released());
+        let pressed = res.is_pointer_button_down_on()
+            && ctx.input(|i| i.pointer.primary_pressed())
+            && point.is_some_and(|pt| res.rect.contains(pt));
+        // A lock protects the contents, including within a mixed selection.
+        // Selecting and copying those items remains available.
+        let modifiers = ctx.input(|i| i.modifiers);
+        if self.rail.gesture.is_none()
+            && (modifiers.command || modifiers.shift)
+            && let Some((segment, _)) = over
+        {
+            if res.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if res.clicked() {
+                self.extend_selection(segment.id, modifiers.shift);
+            }
+            return;
+        }
+        if self.rail.gesture.is_none()
+            && let Some((item, _)) = over
+            && self.p.item_locked(item.id)
+        {
+            if res.hovered() {
+                ctx.set_cursor_icon(CursorIcon::NotAllowed);
+                res.clone()
+                    .on_hover_text(tr("Laget er låst", "Layer locked"));
+            }
+            if (pressed || res.clicked())
+                && let Some(pt) = point
+            {
+                self.pause();
+                self.select(item.id, false);
+                self.seek(scale.ms(pt.x), true);
+            }
+            return;
+        }
         if res.hovered() {
             ctx.set_cursor_icon(match over {
                 Some((_, Mode::Move)) => CursorIcon::Grab,
@@ -1033,17 +1429,7 @@ impl Editor {
                 None => CursorIcon::PointingHand,
             });
         }
-        let modifiers = ctx.input(|i| i.modifiers);
-        if self.rail.gesture.is_none()
-            && (modifiers.command || modifiers.shift)
-            && let Some((segment, _)) = over
-        {
-            if res.clicked() {
-                self.extend_selection(segment.id, modifiers.shift);
-            }
-            return;
-        }
-        if ((res.is_pointer_button_down_on() && left_down) || res.clicked())
+        if (pressed || res.clicked())
             && self.rail.gesture.is_none()
             && let Some(pt) = point
         {
@@ -1060,11 +1446,15 @@ impl Editor {
                 self.revision,
                 mode,
                 segment,
-                pt.x,
+                pt,
                 scale,
             ));
             if mode == Mode::Scrub {
-                self.select_at(scale.ms(pt.x));
+                if let Some(id) = layer {
+                    self.focus_layer(id);
+                } else {
+                    self.select_at(scale.ms(pt.x));
+                }
             }
             self.seek(scale.ms(pt.x), true);
         }
@@ -1074,11 +1464,17 @@ impl Editor {
         {
             let scale = drag.scale;
             let at = scale.ms(pt.x);
-            let moved = drag.last_delta.is_some() || (pt.x - drag.start_x).abs() > 2.;
+            let dx = pt.x - drag.start.x;
+            let horizontal = dx.abs() > 2.;
+            let moved = drag.last_delta.is_some() || horizontal;
             if let Some(segment) = drag.segment {
                 if moved {
-                    let mut delta = ((pt.x - drag.start_x) / scale.ppms).round() as Ms;
-                    if self.rail.snap && segment.category != Category::Video {
+                    let mut delta = (dx / scale.ppms).round() as Ms;
+                    if !horizontal && drag.mode == Mode::Move && segment.layer_id.is_some() {
+                        // Returning to the original x restores the exact time,
+                        // even if that time is inside a cut's snap radius.
+                        delta = 0;
+                    } else if self.rail.snap && segment.category != Category::Video {
                         let edge = if drag.mode == Mode::Right {
                             (segment.at + segment.duration).min(scale.end)
                         } else {
@@ -1125,12 +1521,29 @@ impl Editor {
                 }
             } else if (moved && self.head != at) || !left_down {
                 self.seek(at, !left_down);
-                if !left_down {
+                if !left_down && self.rail.layer_focus.is_none() {
                     self.select_at(at);
                 }
             }
         }
         if !left_down {
+            if let Some(drag) = self.rail.gesture.as_ref()
+                && drag.revision == self.revision
+                && let Some(segment) = drag.segment
+                && let Some(to) = row
+                && ctx.input(|i| i.pointer.primary_released())
+            {
+                match self.p.move_to_layer(segment.id, to.id) {
+                    Ok(()) => self.change(true),
+                    Err(e) => {
+                        if let Some(o) = self.p.overlays.iter_mut().find(|o| o.id == segment.id) {
+                            o.at_ms = segment.at;
+                        }
+                        self.refresh();
+                        self.error(e);
+                    }
+                }
+            }
             if let Some(index) = self.rail.target.take()
                 && let Some(drag) = self.rail.gesture.as_ref()
                 && drag.revision == self.revision
@@ -1371,6 +1784,7 @@ fn adjust(p: &mut Project, s: Segment, mode: Mode, delta: Ms, end: Ms) -> Ms {
                 };
                 o.duration_ms = (edge + delta).clamp(1, longest);
             }
+            Mode::Move if delta == 0 => o.at_ms = s.at,
             _ => o.at_ms = (s.at + delta).clamp(0, limit),
         }
         (o.fade_in_ms, o.fade_out_ms) = s.fades;
@@ -1438,7 +1852,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let store = Store::new(&dir.path().join("Loop.fjord"))?;
         store.create(p.clone())?;
-        let segment = tracks(&p, 300.)
+        let segment = tracks(&p, 300., None)
             .1
             .into_iter()
             .find(|s| s.id == layer)
@@ -1472,7 +1886,7 @@ mod tests {
         let mut split = p.clone();
         split.split_item(layer, 133)?;
         split.remove(layer)?;
-        let segment = tracks(&p, 300.)
+        let segment = tracks(&p, 300., None)
             .1
             .into_iter()
             .find(|s| s.id == layer)
@@ -1482,7 +1896,7 @@ mod tests {
             ppms: 1.,
             end: 4000,
         };
-        let drag = Gesture::begin(&p, 1, Mode::Left, Some(segment), 0., scale);
+        let drag = Gesture::begin(&p, 1, Mode::Left, Some(segment), Pos2::ZERO, scale);
         // The final position must not depend on intermediate pointer events.
         for delta in [40, 103, 0, 66] {
             drag.adjust(&mut p, segment, delta)?;
@@ -1503,7 +1917,7 @@ mod tests {
         let old = p.clips.clone();
         let layer = p.add_overlay(Some(p.media[0].id), None, 800, 2500);
         p.overlays[0].offset_ms = 550;
-        let segment = tracks(&p, 300.)
+        let segment = tracks(&p, 300., None)
             .1
             .into_iter()
             .find(|s| s.id == layer)
@@ -1559,7 +1973,7 @@ mod tests {
             if speed == 2. {
                 assert_eq!(at, 167);
             }
-            let segment = tracks(&p, 300.).1[0];
+            let segment = tracks(&p, 300., None).1[0];
             let duration = p.duration();
             for mode in [Mode::Left, Mode::Right] {
                 let delta = if mode == Mode::Left {
@@ -1597,7 +2011,7 @@ mod tests {
     fn dragging_back_restores_fades_and_source_range() {
         let mut p = project();
         let before = p.clone();
-        let video = tracks(&p, 200.).1[0];
+        let video = tracks(&p, 200., None).1[0];
         let trim = VideoTrim::capture(&p, video).unwrap();
         trim.adjust(&mut p, video, Mode::Left, 3500, 4000);
         assert_eq!(p.clips[0].in_ms, 8000);
@@ -1614,7 +2028,7 @@ mod tests {
         p.media[0].duration_ms = DAY;
         let media = p.media[0].id;
         p.append(media, 0, Some(DAY - 4000)).unwrap();
-        let video = tracks(&p, 200.).1[0];
+        let video = tracks(&p, 200., None).1[0];
         let trim = VideoTrim::capture(&p, video).unwrap();
         trim.adjust(&mut p, video, Mode::Right, 500, DAY);
         trim.adjust(&mut p, video, Mode::Left, -500, DAY);
@@ -1636,7 +2050,7 @@ mod tests {
         source.sample = Some((1234, 5));
         let id = p.import(source);
         p.sounds[0].media = id;
-        let sound = tracks(&p, 200.).1[1];
+        let sound = tracks(&p, 200., None).1[1];
         let scale = Scale {
             left: 0.,
             ppms: 1.,
@@ -1644,12 +2058,12 @@ mod tests {
         };
         for mode in [Mode::Move, Mode::Left, Mode::Right] {
             let before = p.sounds.clone();
-            let drag = Gesture::begin(&p, 1, mode, Some(sound), 0., scale);
+            let drag = Gesture::begin(&p, 1, mode, Some(sound), Pos2::ZERO, scale);
             assert!(drag.adjust(&mut p, sound, -250).is_err());
             assert_eq!(p.sounds, before);
         }
         p.sounds[0].volume = 0.;
-        let drag = Gesture::begin(&p, 1, Mode::Move, Some(sound), 0., scale);
+        let drag = Gesture::begin(&p, 1, Mode::Move, Some(sound), Pos2::ZERO, scale);
         drag.adjust(&mut p, sound, -250).unwrap();
         assert_eq!(p.sounds[0].at_ms, 750);
     }
@@ -1657,7 +2071,7 @@ mod tests {
     #[test]
     fn trim_long_music_from_visible_end() {
         let mut p = project();
-        let sound = tracks(&p, 200.).1[1];
+        let sound = tracks(&p, 200., None).1[1];
         adjust(&mut p, sound, Mode::Right, -500, 4000);
         assert_eq!(p.sounds[0].duration(), 2500);
         adjust(&mut p, sound, Mode::Right, 0, 4000);
@@ -1666,12 +2080,73 @@ mod tests {
     }
 
     #[test]
+    fn front_video_stays_on_the_upper_layer_when_moved_in_time() {
+        let mut p = project();
+        let source = p.media[0].id;
+        let back = p.add_overlay(Some(source), None, 0, 1000);
+        let front = p.add_overlay(Some(source), None, 500, 1000);
+        let lane = |p: &Project, id| {
+            tracks(p, 240., None)
+                .1
+                .iter()
+                .find(|item| item.id == id)
+                .unwrap()
+                .lane
+        };
+        let upper = lane(&p, front);
+        let lower = lane(&p, back);
+        assert!(upper < lower);
+        p.overlays[1].at_ms = 2000;
+        assert_eq!(lane(&p, front), upper);
+        assert_eq!(lane(&p, back), lower);
+    }
+
+    #[test]
+    fn edge_scroll_requires_motion_towards_the_edge_for_timeline_drags() {
+        let rows = at(0., 0., 400., 163.);
+        for side in [1., -1.] {
+            let pos = |y: f32| pos2(210., if side > 0. { y } else { rows.bottom() - y });
+            let start = pos(7.);
+            for y in [13., 7., 6., 2.] {
+                assert_eq!(edge_scroll(rows, start, pos(y)), 0.);
+            }
+            assert_eq!(edge_scroll(rows, start, pos(1.)), side * 17.);
+            assert_eq!(edge_scroll(rows, pos(1.), pos(-5.)), side * 18.);
+            assert_eq!(edge_scroll(rows, start, pos(-20.)), 0.);
+            // A drag from the library can enter from outside the panel.
+            assert_eq!(edge_scroll(rows, pos(-80.), start), side * 11.);
+        }
+    }
+
+    #[test]
+    fn moving_into_an_overlap_keeps_the_row_stable_until_release() {
+        let mut p = project();
+        let row = p.add_layer();
+        let id = p
+            .add_overlay_to(row, None, Some("A".into()), 0, 500)
+            .unwrap();
+        p.add_overlay_to(row, None, Some("B".into()), 600, 500)
+            .unwrap();
+        let (before, items) = tracks(&p, 240., None);
+        let original = items.iter().find(|s| s.id == id).copied().unwrap();
+        p.overlays.iter_mut().find(|o| o.id == id).unwrap().at_ms = 700;
+        let (during, items) = tracks(&p, 240., Some(original));
+        assert_eq!(during.len(), before.len());
+        let moving = items.last().unwrap();
+        assert_eq!(
+            (moving.id, moving.at, moving.lane),
+            (id, 700, original.lane)
+        );
+        assert_eq!(tracks(&p, 240., None).0.len(), before.len() + 1);
+    }
+
+    #[test]
     fn overlapping_titles_use_independent_lanes() {
         let mut p = project();
         for start in [0, 700, 800] {
             p.add_overlay(None, Some("A".into()), start, 800);
         }
-        let titles: Vec<_> = tracks(&p, 210.)
+        let titles: Vec<_> = tracks(&p, 210., None)
             .1
             .into_iter()
             .filter(|s| s.category == Category::Text)

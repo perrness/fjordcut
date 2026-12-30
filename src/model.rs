@@ -519,6 +519,9 @@ pub enum TitleStyle {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Overlay {
     pub id: Id,
+    /// Identifies a row in Project::layers. Old files only have paint order.
+    #[serde(default)]
+    pub layer_id: Id,
     pub media: Option<Id>,
     pub text: Option<String>,
     /// Timed speech stays editable as ordinary text. Keep it distinguishable
@@ -548,6 +551,16 @@ pub struct Overlay {
     pub opacity: f64,
     pub fade_in_ms: Ms,
     pub fade_out_ms: Ms,
+}
+
+/// A persistent group of visual items. Layer IDs have their own namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Layer {
+    pub id: Id,
+    pub name: String,
+    pub locked: bool,
+    pub hidden: bool,
+    pub text: bool,
 }
 
 #[cfg(windows)]
@@ -758,6 +771,12 @@ pub struct Project {
     pub media: Vec<Media>,
     pub clips: Vec<Clip>,
     pub sounds: Vec<Sound>,
+    /// Back to front, matching the order of the flat compositor input.
+    #[serde(default)]
+    pub layers: Vec<Layer>,
+    /// A client may still have a deleted row selected when another adds one.
+    #[serde(default)]
+    pub(crate) max_deleted_layer_id: Id,
     pub overlays: Vec<Overlay>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
@@ -765,7 +784,7 @@ pub struct Project {
     pub feedback: Vec<crate::feedback::Note>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub presets: std::collections::BTreeMap<String, Grade>,
-    next_id: Id,
+    pub(crate) next_id: Id,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -794,8 +813,10 @@ impl Project {
         if fill {
             // A centred full-frame cutaway should still cover the video below
             // it. Leave titles, graphics and picture-in-picture layers alone.
+            let locked = self.locked_layers();
             for layer in &mut self.overlays {
                 if layer.grade.is_some()
+                    && !locked.contains(&layer.layer_id)
                     && layer.x == 0.5
                     && layer.y == 0.5
                     && let Some(source) = self.media.iter().find(|m| Some(m.id) == layer.media)
@@ -818,6 +839,8 @@ impl Project {
             media: vec![],
             clips: vec![],
             sounds: vec![],
+            layers: Self::default_layers(),
+            max_deleted_layer_id: 0,
             overlays: vec![],
             markers: vec![],
             feedback: vec![],
@@ -945,6 +968,9 @@ impl Project {
             })
     }
     pub fn grade_mut(&mut self, id: Id) -> Option<&mut Grade> {
+        if self.item_locked(id) {
+            return None;
+        }
         self.clips
             .iter_mut()
             .find(|c| c.id == id)
@@ -963,10 +989,23 @@ impl Project {
         at_ms: Ms,
         duration_ms: Ms,
     ) -> Id {
+        let layer_id = self.insertion_layer(text.is_some(), at_ms, duration_ms);
+        self.push_overlay(layer_id, media, text, at_ms, duration_ms)
+    }
+
+    pub(crate) fn push_overlay(
+        &mut self,
+        layer_id: Id,
+        media: Option<Id>,
+        text: Option<String>,
+        at_ms: Ms,
+        duration_ms: Ms,
+    ) -> Id {
         let video = media.is_some_and(|id| self.media(id).is_ok_and(|m| m.kind == Kind::Video));
         let id = self.id();
         self.overlays.push(Overlay {
             id,
+            layer_id,
             media,
             text,
             subtitle: false,
@@ -1408,6 +1447,7 @@ impl Project {
             );
             validate_fades(a.fade_in_ms, a.fade_out_ms, a.duration())?;
         }
+        self.validate_layers()?;
         for o in &self.overlays {
             unique(o.id)?;
             ensure!(

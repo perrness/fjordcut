@@ -220,15 +220,16 @@ impl Editor {
             for clip in &mut self.p.clips {
                 clip.grade = *g;
             }
+            let locked = self.p.locked_layers();
             for overlay in &mut self.p.overlays {
-                if overlay.grade.is_some() {
+                if overlay.grade.is_some() && !locked.contains(&overlay.layer_id) {
                     overlay.grade = Some(*g);
                 }
             }
             self.change(true);
             self.notify(tr(
-                "Fargene er kopiert til alle klipp",
-                "Grade copied to all clips",
+                "Fargene er kopiert til alle ulåste klipp",
+                "Grade copied to all unlocked clips",
             ));
         }
     }

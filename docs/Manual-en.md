@@ -54,9 +54,9 @@ Mark in and out with I and O. Play the range with P or loop with ⇧P. Without a
 
 ### Choose a format and frame a shot
 
-Click the aspect ratio above the viewer. Choose 16:9, 9:16 or 1:1 for the whole project. Each clip keeps its settings. To keep the wide movie and edit a separate 9:16 version, choose Create mobile copy. Save it in the same folder. The copy opens with clips filling the phone screen.
+Click the aspect ratio above the viewer. Choose 16:9, 9:16 or 1:1 for the whole project. Each clip keeps its settings. To keep the wide movie and edit a separate 9:16 version, choose Create mobile copy. Save it in the same folder. The copy opens with clips filling the phone screen. Videos on locked layers keep their width as a percentage of the frame.
 
-Move the playhead to the shot you want to change. Choose Fill and drag the picture in the viewer. If the person is on the left of the recording, drag the picture to the right. Use Zoom under Clip to move closer. The crosshair button centers the picture. Fit shows the whole image at 1× zoom and may leave black bars. Dragging with a visible layer selected moves that layer. Select the main clip to move the video again.
+Move the playhead to the shot you want to change. Choose Fill and drag the picture in the viewer. If the person is on the left of the recording, drag the picture to the right. Use Zoom under Clip to move closer. The crosshair button centers the picture. Fit shows the whole image at 1× zoom and may leave black bars. If you select an item on a visible, unlocked layer, dragging moves that item. Select the main clip to move the video again.
 
 Manual framing stays fixed throughout a clip. Press ⌘Z to undo a drag.
 
@@ -70,7 +70,7 @@ Choose Apply tracking to save the movement in the project. The clip stays in one
 
 ### Split and assemble
 
-B splits the selected sound or layer at the playhead, otherwise the main clip. Q keeps the part of the main clip after the playhead. W keeps the part before it. Use S to snap sounds and layers to nearby cuts.
+Press B to split the selected sound or layer item at the playhead. If you select an entire layer, you can split the one item under the playhead. Select a single item when several overlap. Select the main track to split the main video. Q keeps the part of the main clip after the playhead. W keeps the part before it. Use S to snap sounds and layers to nearby cuts.
 
 ⌘-click to select individual items or ⇧-click a range. Press ⌘C or ⌘X followed by ⌘V. Video is inserted at the playhead. Selected sounds and layers keep their relative timing. You can copy between projects in the same session.
 
@@ -86,7 +86,23 @@ M opens markers and notes. Type a short chapter name and press Enter. Click a ma
 
 ## Layers and titles
 
-Press ⌘T to create a title or paste short plain text from your Mac onto the timeline. Adjust text, style and duration in the inspector. Drag in the viewer to position a selected layer.
+Click + Layer next to Timeline to add an empty layer on top. Drag videos, images or GIFs from the library onto the layer. You can also drag a timeline item up or down to another layer.
+
+Click a gap on a visible, unlocked layer to set the playhead. Click Text, paste a copied overlay with ⌘V or double-click a visible title in the library. The new item appears where you clicked. Press ⇧⌘A to clear the selection, even on an empty layer.
+
+Drag the dots or the name on the left to move the entire layer. The top layer appears in front. Hold a layer or clip near the top or bottom edge of the tracks to scroll while dragging. Click the name to select the contents or double-click to rename the layer. Overlapping items on the same layer appear on separate lines.
+
+Click the eye to hide both picture and sound in the preview and the exported movie. When you copy or duplicate hidden items on the timeline, the copies go on a new hidden layer. Click the padlock to protect a layer from changes. You can still select and copy items from locked layers, even together with items from other layers. Click the padlock again to unlock it.
+
+Click the layer name and press Delete to clear an unlocked layer. The empty row stays selected so you can add new items there.
+
+To remove the entire layer, open the three-dot menu or right-click the name and choose Delete layer… Fjordcut asks for confirmation if the layer contains items. Imported media stays in the library. Titles on the layer disappear from the text list. Press ⌘Z to restore the layer and all its contents.
+
+### Titles
+
+Press ⌘T to create a title or paste short plain text from your Mac onto the timeline. Adjust text, style and duration in the inspector. Drag in the viewer to position an item. When the entire layer is selected, the inspector follows the item you just moved. If several items overlap, select one first.
+
+The library copy button keeps hidden titles hidden. If you drag a title onto a specific layer, the copy uses that layer's visibility.
 
 ### Generate subtitles from speech
 
@@ -104,7 +120,7 @@ Drag a PNG or GIF from the library to the timeline. Select the layer and adjust 
 
 ### Picture in picture
 
-Drop video on the layer track or hold ⌥ as you drop. Fill the frame or place a smaller shot on top of the main picture. Grade it independently. Video layers start muted. Raise the volume in Audio to hear them.
+Drop video on a layer or hold ⌥ as you drop. Fill the frame or place a smaller shot on top of the main picture. Grade it independently. Video layers start muted. Raise the volume in Audio to hear them.
 
 To let interview audio continue over a detail shot, put the detail on a layer and keep the interview on the main track.
 
@@ -138,11 +154,13 @@ Right-click a video in the library to add just its sound. Select an audio item o
 
 ## Color grading
 
-Select a video clip or video layer and press 1. Press V to compare the grade with the original colors. This only changes the viewer.
+Select a video clip or video layer and press 1. When you select a whole layer with several items, the inspector shows the item at the playhead. If items overlap, click the video you want to adjust. Press V to compare the grade with the original colors. This only changes the viewer.
 
 ### DJI D-Log and D-Log M
 
 Use the plus button next to Camera LUT and choose a 3D .cube for the exact camera and recording profile. Check whether the footage is D-Log or D-Log M. Start with a technical conversion to Rec.709. Skip this conversion on shots already in the target color space.
+
+If you remove the video while a LUT is importing, the LUT still appears in the library. Select a video clip, right-click the LUT and choose Apply to selected video.
 
 ### Balance the picture
 
@@ -208,7 +226,7 @@ Your agent can inspect local samples, choose chapters and build an editable movi
 
 ### Point at the picture
 
-Right-click a spot in the viewer and write “let this play a little longer”. Use R for a frame or an entire clip. Set I and O before R to comment on a range. ⌘Enter saves the request to the project. Select a layer before pointing to comment on it.
+Right-click a spot in the viewer and write “let this play a little longer”. Use R for a frame or an entire clip. Set I and O before R to comment on a range. ⌘Enter saves the request to the project. Click the layer name before pointing to attach the comment to the item at the playhead. If items overlap on that layer, select the one you want to comment on first.
 
 ### Listen while you watch
 
@@ -232,7 +250,11 @@ If two comments ask for the same adjustment, Fjordcut applies it once per item. 
 
 A point follows the same source frame as the clip moves. Removing the frame detaches the thread. ⇧⌘C copies the filename and time if you want to send a reference manually.
 
+If another editor splits, removes or replaces an item on a layer while you’re writing, Fjordcut keeps your draft. You can still reply to an existing thread even if the layer is gone. If the thread itself is gone or a new comment has lost its frame, select the clip you want on the timeline and press R to continue. You can also choose Discard draft.
+
 ## Project files
+
+You can open older .fjord files with their undo history. After the first save, the project requires a version of Fjordcut that supports the new layers. Keep a copy before editing if you still need to use an older version.
 
 Fjordcut autosaves. Press ⌘S to save immediately. A project remembers up to 40 undo and redo steps. Older steps are dropped as the file approaches 32 MiB. A source or timeline can be up to 24 hours long.
 
@@ -309,7 +331,7 @@ Light, normal and sharp preview settings only affect the player. Watch your expo
 | S | Toggle snapping to clip edges |
 | ⌘-click | Toggle individual items in the selection |
 | ⇧-click | Extend the selection |
-| ⌘A / ⇧⌘A | Select everything on the timeline or deselect |
+| ⌘A / ⇧⌘A | Select all unlocked timeline items or clear the selection |
 | ⌘C / ⌘X / ⌘V | Copy, cut or paste |
 | ⌘D | Duplicate selection |
 | ⌥⌘V | Paste grade and camera LUT |

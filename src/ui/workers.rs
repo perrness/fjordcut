@@ -381,7 +381,7 @@ impl Workers {
         });
     }
 
-    #[cfg(all(feature = "ui-test", not(windows)))]
+    #[cfg(feature = "ui-test")]
     pub(super) fn finish_test_import(&self, item: Media) {
         self.sender
             .send(Response::Imported(vec![item], Vec::new()))

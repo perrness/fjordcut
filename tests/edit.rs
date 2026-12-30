@@ -19,6 +19,132 @@ fn media(name: &str, kind: Kind, duration_ms: Ms) -> Media {
 }
 
 #[test]
+fn moving_and_removing_a_whole_layer_keeps_cuts_and_undo_intact() -> Result<()> {
+    use fjordcut::{feedback::Target, store::Store};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("Øya med lag.fjord");
+    let mut p = Project::new("Øya");
+    let video = p.import(media("Blå båt.mov", Kind::Video, 5000));
+    let image = p.import(media("Reise.png", Kind::Image, 0));
+    p.append(video, 0, None)?;
+    let bottom = p.add_overlay(Some(image), None, 0, 3000);
+    let top = p.add_layer();
+    p.rename_layer(top, "Detaljbilder")?;
+    let first = p.add_overlay_to(top, Some(video), None, 100, 2400)?;
+    let right = p.split_item(first, 1000)?;
+    p.comment(Target::capture(&p, Some(right), Some(1340), None)?, "Her")?;
+    let spare = p.add_layer();
+    let store = Store::new(&path)?;
+    let original = store.create(p.clone())?;
+    p.move_layer(top, 0)?;
+    assert_eq!(
+        p.overlays.iter().map(|o| o.id).collect::<Vec<_>>(),
+        [first, right, bottom]
+    );
+    assert_eq!(p.position(right), Some(1000));
+    assert_eq!(p.overlays[1].offset_ms, 900);
+    assert_eq!(p.feedback[0].target.locate(&p).unwrap().at_ms, 1340);
+    assert_eq!(p.duration(), 5000);
+    let moved = store.save(original.revision, p.clone())?;
+    p.remove_layer(top)?;
+    assert_eq!(p.overlays.len(), 1);
+    assert_eq!(p.overlays[0].id, bottom);
+    assert!(p.feedback[0].target.locate(&p).is_none());
+    assert_eq!(p.media.len(), 2);
+    let removed = store.save(moved.revision, p.clone())?;
+    let reopened = Store::new(&path)?;
+    assert_eq!(reopened.load()?.project, p);
+    assert_eq!(p.layers.last().unwrap().id, spare);
+    let undo = reopened.history(removed.revision, false, |_| Ok(()))?;
+    assert_eq!(undo.project, moved.project);
+    assert_eq!(
+        reopened.history(undo.revision, true, |_| Ok(()))?.project,
+        p
+    );
+    Ok(())
+}
+
+#[test]
+fn locked_layers_reject_direct_and_mixed_edits_without_partial_changes() -> Result<()> {
+    use fjordcut::clipboard::Bundle;
+    let mut p = Project::new("Lag");
+    let video = p.import(media("Tur.mov", Kind::Video, 5000));
+    let main = p.append(video, 0, None)?;
+    let item = p.add_overlay(Some(video), None, 100, 3000);
+    let layer = p.overlays[0].layer_id;
+    let second = p.add_layer();
+    let other = p.add_overlay_to(second, Some(video), None, 100, 500)?;
+    p.lock_layer(layer, true)?;
+    let before = p.clone();
+    assert!(p.remove_layer(layer).is_err());
+    assert!(p.move_layer(layer, 1).is_err());
+    assert!(p.hide_layer(layer, true).is_err());
+    assert!(p.rename_layer(layer, "Ny").is_err());
+    assert!(p.add_overlay_to(layer, Some(video), None, 0, 100).is_err());
+    assert!(p.move_to_layer(item, second).is_err());
+    assert!(p.move_to_layer(other, layer).is_err());
+    assert!(p.split_item(item, 300).is_err());
+    assert!(p.grade_mut(item).is_none());
+    assert!(p.remove_items(&[main, item]).is_err());
+    let copied = Bundle::capture(&p, &[other])?;
+    assert!(copied.paste_grade(&mut p, &[main, item]).is_err());
+    assert_eq!(p, before);
+    p.lock_layer(layer, false)?;
+    p.move_to_layer(other, layer)?;
+    p.remove_layer(layer)?;
+    assert!(p.overlays.is_empty());
+    p.validate()
+}
+
+#[test]
+fn sending_an_item_forward_keeps_it_visible_and_out_of_a_locked_group() -> Result<()> {
+    let mut p = Project::new("Øya");
+    let back = p.layers[0].id;
+    let front = p.add_layer();
+    let a = p.add_overlay_to(back, None, Some("A".into()), 0, 500)?;
+    let b = p.add_overlay_to(back, None, Some("B".into()), 500, 500)?;
+    let c = p.add_overlay_to(front, None, Some("C".into()), 0, 500)?;
+    let d = p.add_overlay_to(front, None, Some("D".into()), 500, 500)?;
+    p.hide_layer(front, true)?;
+    p.lock_layer(front, true)?;
+    assert!(p.reorder_overlay(b, 2).is_err());
+    p.reorder_overlay(b, 3)?;
+    assert_eq!(
+        p.overlays.iter().map(|o| o.id).collect::<Vec<_>>(),
+        [a, c, d, b]
+    );
+    let own = p.overlays[3].layer_id;
+    assert_ne!(own, back);
+    assert!(!p.layer(own)?.hidden);
+    assert!(!p.item_locked(b));
+    p.reorder_overlay(b, 1)?;
+    assert_eq!(p.overlays[1].layer_id, own);
+    assert_eq!(p.overlays[2].layer_id, front);
+    p.validate()
+}
+
+#[test]
+fn invalid_layer_ids_and_inconsistent_order_are_rejected() -> Result<()> {
+    let mut p = Project::new("Lag");
+    let lower = p.layers[0].id;
+    let upper = p.add_layer();
+    p.add_overlay_to(lower, None, Some("A".into()), 0, 500)?;
+    p.add_overlay_to(upper, None, Some("B".into()), 0, 500)?;
+    p.layers[1].id = lower;
+    assert!(p.validate().is_err());
+    p.layers[1].id = upper;
+    p.overlays[0].layer_id = 99;
+    assert!(p.validate().is_err());
+    p.overlays[0].layer_id = lower;
+    p.overlays.reverse();
+    assert!(p.validate().is_err());
+    p.overlays.reverse();
+    assert!(p.rename_layer(upper, "1\n2").is_err());
+    assert!(p.move_layer(upper, 2).is_err());
+    p.validate()
+}
+
+#[test]
 fn tracking_is_source_anchored_and_older_projects_stay_static() -> Result<()> {
     let mut p = Project::new("Tur");
     let source = p.import(media("På tur.mov", Kind::Video, 5000));
@@ -101,6 +227,24 @@ fn mobile_fill_keeps_cutaways_full_screen_and_insets_small() -> Result<()> {
         p.clone().into_mobile(MobileFraming::Fit).overlays,
         p.overlays
     );
+    phone.validate()
+}
+
+#[test]
+fn mobile_fill_resizes_only_unlocked_cutaways() -> Result<()> {
+    let mut p = Project::new("B-roll");
+    let video = p.import(media("sea.mov", Kind::Video, 3000));
+    p.append(video, 0, None)?;
+    p.add_overlay(Some(video), None, 0, 500);
+    p.add_overlay(Some(video), None, 0, 500);
+    let locked = p.overlays[0].layer_id;
+    assert_ne!(locked, p.overlays[1].layer_id);
+    p.lock_layer(locked, true)?;
+
+    let phone = p.clone().into_mobile(MobileFraming::Fill);
+    assert_eq!(phone.overlays[0], p.overlays[0]);
+    assert!((phone.overlays[1].width - 256. / 81.).abs() < 1e-9);
+    assert_eq!(phone.layers, p.layers);
     phone.validate()
 }
 

@@ -657,13 +657,42 @@ mod tests {
             let bundle = crate::clipboard::Bundle::capture(&src, &[sound])?;
             let before = dest.clone();
             fs::write(song.file.path(), b"other fixture")?;
-            assert!(bundle.paste_in_editor(&mut dest, Some(0)).is_err());
+            assert!(bundle.paste_in_editor(&mut dest, Some(0), None).is_err());
             assert_eq!(dest, before);
             fs::write(song.file.path(), b"local fixture")?;
-            bundle.paste_in_editor(&mut dest, Some(0))?;
+            bundle.paste_in_editor(&mut dest, Some(0), None)?;
             assert_eq!(dest.sounds[0].media, target);
             assert_eq!(dest.media(target)?.freetouse.as_ref(), Some(song.credit()));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pasting_a_title_and_catalogue_song_to_a_layer_is_atomic() -> Result<()> {
+        let song = prepared_song()?;
+        let mut src = Project::new("Fra");
+        let id = src.import(song.media.clone());
+        let audio = src.add_sound(id, 0, 0, Some(1500))?;
+        let title = src.add_overlay(None, Some("Øya".into()), 100, 1000);
+        let bundle = crate::clipboard::Bundle::capture(&src, &[audio, title])?;
+        let mut dest = Project::new("Til");
+        let row = dest.add_layer();
+        let before = dest.clone();
+        fs::write(song.file.path(), b"other fixture")?;
+        assert!(
+            bundle
+                .paste_in_editor(&mut dest, Some(0), Some(row))
+                .is_err()
+        );
+        assert_eq!(dest, before);
+
+        fs::write(song.file.path(), b"local fixture")?;
+        bundle.paste_in_editor(&mut dest, Some(0), Some(row))?;
+        assert_eq!(dest.layers, before.layers);
+        assert_eq!(dest.overlays[0].layer_id, row);
+        assert_eq!(dest.overlays[0].at_ms, 100);
+        let media = dest.media(dest.sounds[0].media)?;
+        assert_eq!(media.freetouse.as_ref(), Some(song.credit()));
         Ok(())
     }
 
@@ -677,7 +706,7 @@ mod tests {
         let sound = src.add_sound(id, 0, 0, Some(1500))?;
         let local = dest.import(b.media.clone());
         let bundle = crate::clipboard::Bundle::capture(&src, &[sound])?;
-        bundle.paste_in_editor(&mut dest, Some(0))?;
+        bundle.paste_in_editor(&mut dest, Some(0), None)?;
         drop(a);
         assert_eq!(dest.media.len(), 1);
         assert_eq!(dest.sounds[0].media, local);

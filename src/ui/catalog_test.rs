@@ -55,6 +55,9 @@ impl Test {
             return;
         };
         let pos = match self.step {
+            4..=6 if self.changed => ctx
+                .data(|d| d.get_temp(egui::Id::new("music_card")))
+                .unwrap(),
             1 | 2 | 17 | 18 if !self.changed => row.left_center() + egui::vec2(26., 0.),
             20 | 21 => ctx
                 .data(|d| d.get_temp(egui::Id::new("catalog_toggle")))
@@ -64,7 +67,7 @@ impl Test {
             _ => return,
         };
         input.events.push(Event::PointerMoved(pos));
-        if matches!(self.step, 2 | 5 | 9 | 12 | 18 | 21) {
+        if matches!(self.step, 2 | 5 | 9 | 12 | 18 | 21) || self.changed && self.step == 6 {
             for pressed in [true, false] {
                 input.events.push(Event::PointerButton {
                     pos,
@@ -79,6 +82,36 @@ impl Test {
 }
 
 impl Editor {
+    fn check_audio_undo(&mut self, folder: &Path) {
+        let original = self.p.clone();
+        let effect = self
+            .p
+            .import(media::probe(&folder.join("song.mp3")).unwrap());
+        self.p.add_sound(effect, 0, 0, Some(1000)).unwrap();
+        self.change(true);
+        self.save().unwrap();
+        let both = self.p.clone();
+        for index in [0, 1] {
+            let mut sound = self.p.sounds[index].clone();
+            assert_eq!(
+                self.p.media(sound.media).unwrap().freetouse.is_some(),
+                index == 0
+            );
+            self.select(sound.id, false);
+            self.seek(400, true);
+            sound.volume *= 0.5;
+            self.update_sound(index, sound).unwrap();
+            self.history(false).unwrap();
+            self.edit_action(edit::Action::Delete);
+            assert_eq!(self.p.clips, original.clips, "Delete after undoing volume");
+            assert_eq!(self.p.sounds, [both.sounds[1 - index].clone()]);
+            self.history(false).unwrap();
+            assert_eq!(self.p, both);
+        }
+        self.history(false).unwrap();
+        assert_eq!(self.p, original);
+    }
+
     pub(super) fn test_catalog(&mut self, ctx: &Context, test: &mut Test) {
         let folder = &test.folder;
         let movie = self.store.is_some() && !self.p.clips.is_empty();
@@ -159,7 +192,7 @@ impl Editor {
                     assert!(!self.playing, "No scene is loaded");
                     self.review.range = [None, None];
                     let id = self.p.sounds[0].media;
-                    assert!(self.add_entry(id, 0, None).is_err());
+                    assert!(self.add_entry(id, 0, None, None).is_err());
                     let matches =
                         reconnect::Links::find(&self.p.media, None, folder.join("Originals"))
                             .unwrap();
@@ -197,7 +230,45 @@ impl Editor {
                     self.history(false).unwrap();
                     assert_eq!(self.revision, test.revision + 2);
                     assert_eq!(Some(&self.p), test.before.as_ref());
+                    // Double-clicking the library song selects its first
+                    // use, then fails to insert the replaced recording.
+                    self.history(true).unwrap();
+                    self.focus_layer(self.p.layers[0].id);
+                    test.phase = Instant::now();
                     test.step = 4;
+                }
+                6 => {
+                    assert_eq!(self.selection(), vec![self.p.sounds[0].id]);
+                    assert_eq!(self.rail.layer_focus, None);
+                    self.message = None;
+                }
+                7 => {
+                    let mut muted = test.before.clone().unwrap();
+                    muted.sounds[0].volume = 0.;
+                    let sound = &muted.sounds[0];
+                    let song = muted
+                        .media(sound.media)
+                        .unwrap()
+                        .freetouse
+                        .as_ref()
+                        .unwrap();
+                    assert!(
+                        matches!(&self.message, Some((_, msg, true)) if msg.contains(&song.title))
+                    );
+                    assert_eq!(self.p, muted);
+                    assert_eq!(self.selection(), vec![sound.id]);
+                    self.seek(sound.at_ms + 500, true);
+                    assert_eq!(
+                        (self.rail.layer_focus, self.split_target()),
+                        (None, Some(sound.id))
+                    );
+                    self.split();
+                    assert_eq!(self.p.sounds.len(), 2);
+                    self.history(false).unwrap();
+                    assert_eq!(self.p, muted);
+                    self.history(false).unwrap();
+                    assert_eq!(Some(&self.p), test.before.as_ref());
+                    test.step = 8;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
                 _ => {}
@@ -260,6 +331,7 @@ impl Editor {
                 self.history(false).unwrap();
                 assert!(self.p.music_credits(Codec::H264).is_none());
                 self.history(true).unwrap();
+                self.check_audio_undo(folder);
                 self.show_dialog(Dialog::Export);
                 let job = Job::start(
                     self.p.clone(),

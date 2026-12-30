@@ -44,6 +44,7 @@ enum Track {
     Clips,
     Sounds,
     Overlays,
+    Layers,
     Markers,
 }
 
@@ -893,8 +894,7 @@ impl Server {
                         .map(|a| a.id)
                         .collect::<Vec<_>>();
                     let visible = p
-                        .overlays
-                        .iter()
+                        .visible_overlays()
                         .filter(|o| (o.at_ms..o.at_ms + o.duration_ms).contains(&time))
                         .map(|o| o.id)
                         .collect::<Vec<_>>();
@@ -937,6 +937,7 @@ impl Server {
                     + p.media.len()
                     + p.sounds.len()
                     + p.overlays.len()
+                    + p.layers.len()
                     + p.presets.len()
                     + p.markers.len()
                     + p.feedback.len()
@@ -949,6 +950,7 @@ impl Server {
                         Track::Clips => p.clips.len(),
                         Track::Sounds => p.sounds.len(),
                         Track::Overlays => p.overlays.len(),
+                        Track::Layers => p.layers.len(),
                         Track::Markers => p.markers.len(),
                     };
                     ensure!(
@@ -962,6 +964,8 @@ impl Server {
                             info["markers"] = json!(&p.markers[start..end]);
                         } else if track == Track::Sounds {
                             info["sounds"] = json!(&p.sounds[start..end]);
+                        } else if track == Track::Layers {
+                            info["layers"] = json!(&p.layers[start..end]);
                         } else {
                             info["overlays"] = json!(&p.overlays[start..end]);
                         }
@@ -974,7 +978,7 @@ impl Server {
                     }).collect::<Vec<_>>();
                     let mut info = json!({"revision":snap.revision,"project_ref":reference,"name":p.name,"duration_ms":p.duration(),
                         "fps_milli":p.fps_milli,"aspect":p.aspect,"clip_count":p.clips.len(),"media_count":p.media.len(),
-                        "sound_count":p.sounds.len(),"overlay_count":p.overlays.len(),"presets":p.presets.keys().collect::<Vec<_>>(),
+                        "sound_count":p.sounds.len(),"overlay_count":p.overlays.len(),"layer_count":p.layers.len(),"presets":p.presets.keys().collect::<Vec<_>>(),
                         "compact":true,"clips":clips,"next_offset":(start+clips.len()<p.clips.len()).then_some(start+clips.len()),"can_undo":snap.can_undo,"can_redo":snap.can_redo});
                     info["music_catalog"] =
                         json!(self.store(&project, false)?.shared.is_none_or(|s| s.music));
@@ -1244,12 +1248,11 @@ impl Server {
                         );
                         let revision = revision.context("Supply current revision")?;
                         self.current(&project, revision)?;
-                        let p = store
+                        let source = store
                             .version(&file.context("Choose a version file")?)?
-                            .load()?
-                            .project;
-                        self.check(&p)?;
-                        let snap = store.save(revision, p)?;
+                            .load()?;
+                        self.check(&source.project)?;
+                        let snap = store.save_restored(revision, None, source)?;
                         text(
                             json!({"revision":snap.revision,"duration_ms":snap.project.duration(),"clip_count":snap.project.clips.len()}),
                         )

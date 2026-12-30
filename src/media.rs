@@ -417,11 +417,26 @@ fn apply_grade(
 }
 
 #[cfg(not(windows))]
-fn layer_sources(p: &Project) -> impl Iterator<Item = (Id, Option<Id>, Ms, Ms, Ms)> + '_ {
-    p.overlays
-        .iter()
-        .filter(|o| o.grade.is_some())
-        .map(|o| (o.id, o.media, o.at_ms, o.offset_ms, o.duration_ms))
+fn same_layer_sources(before: &Project, p: &Project) -> bool {
+    // Restyle reuses the native audio mix. Match volume and fades to
+    // the same visible video even when it moves across a hidden row.
+    let source = |o: &Overlay| {
+        o.grade.is_some().then_some((
+            o.id,
+            o.media,
+            o.at_ms,
+            o.offset_ms,
+            o.duration_ms,
+            o.volume,
+            o.fade_in_ms,
+            o.fade_out_ms,
+        ))
+    };
+    before.layers == p.layers
+        && before
+            .visible_overlays()
+            .filter_map(source)
+            .eq(p.visible_overlays().filter_map(source))
 }
 
 // Restrict fades to the visible or audible portion without shortening
@@ -442,7 +457,7 @@ fn overlays(
 ) -> Result<Vec<Value>> {
     let end = p.duration();
     let mut overlays = vec![];
-    for o in &p.overlays {
+    for o in p.visible_overlays() {
         if o.at_ms >= end {
             continue;
         }
@@ -965,17 +980,7 @@ impl Scene {
             || before.fps_milli != p.fps_milli
             || before.media != p.media
             || before.sounds != p.sounds
-            || !layer_sources(before).eq(layer_sources(p))
-            || before
-                .overlays
-                .iter()
-                .filter(|o| o.grade.is_some())
-                .map(|o| (o.volume, o.fade_in_ms, o.fade_out_ms))
-                .ne(p
-                    .overlays
-                    .iter()
-                    .filter(|o| o.grade.is_some())
-                    .map(|o| (o.volume, o.fade_in_ms, o.fade_out_ms)))
+            || !same_layer_sources(before, p)
         {
             return Ok(None);
         }
@@ -1262,8 +1267,7 @@ pub fn export_with_quality(
 mod tests {
     use super::*;
 
-    #[test]
-    fn render_runs_keep_the_edit_and_respect_per_shot_changes() -> Result<()> {
+    fn timeline() -> Result<Project> {
         let mut p = Project::new("Cuts");
         let m = p.import(Media {
             id: 0,
@@ -1280,6 +1284,43 @@ mod tests {
             sample: None,
         });
         p.append(m, 0, None)?;
+        Ok(p)
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn restyle_matches_audio_to_each_visible_video() -> Result<()> {
+        let mut p = timeline()?;
+        let media = Some(p.clips[0].media);
+        let back = p.layers[0].id;
+        let hidden = p.add_layer();
+        let front = p.add_layer();
+        p.add_overlay_to(hidden, media, None, 0, 1000)?;
+        p.hide_layer(hidden, true)?;
+        let video = p.add_overlay_to(front, media, None, 0, 1000)?;
+        p.overlays[1].volume = 1.;
+        let before = p.clone();
+        p.overlays[1].opacity = 0.5;
+        assert!(same_layer_sources(&before, &p));
+        p.overlays[1].fade_out_ms = 250;
+        assert!(!same_layer_sources(&before, &p));
+        p.overlays[1].fade_out_ms = 0;
+
+        // The flat volume list stays [0, 1] but only the hidden video now has sound.
+        p.move_to_layer(video, back)?;
+        p.overlays[0].volume = 0.;
+        p.overlays[1].volume = 1.;
+        let original = plan(&before, 540, false)?.0;
+        let muted = plan(&p, 540, false)?.0;
+        assert_eq!(original["audio"].as_array().unwrap().len(), 2);
+        assert_eq!(muted["audio"].as_array().unwrap().len(), 1);
+        assert!(!same_layer_sources(&before, &p));
+        Ok(())
+    }
+
+    #[test]
+    fn render_runs_keep_the_edit_and_respect_per_shot_changes() -> Result<()> {
+        let mut p = timeline()?;
         p.clips[0].fade_in_ms = 500;
         p.clips[0].fade_out_ms = 600;
         let original = plan(&p, 540, false)?.0;
